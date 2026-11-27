@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "385599022879",
+    "project_id": "memoreye-a2047",
+    "storage_bucket": "memoreye-a2047.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:385599022879:android:af3f65b7ef07aed99ab22a",
+        "android_client_info": {
+          "package_name": "com.example.memoreye"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCqn3sS_1C8fqffzLjhOSC0tfndC5o18OM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

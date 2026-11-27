@@ -1,0 +1,309 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================
+    // 1. GENERAL AUTHENTICATION
+    // =========================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    // =========================================
+    // 2. PATIENT MEMBERSHIP
+    // =========================================
+
+    function patientExists(patientId) {
+      return exists(
+        /databases/$(database)/documents/patients/$(patientId)
+      );
+    }
+
+    function patientData(patientId) {
+      return get(
+        /databases/$(database)/documents/patients/$(patientId)
+      ).data;
+    }
+
+    function isPrimaryCaregiver(patientId) {
+      return signedIn()
+        && patientExists(patientId)
+        && patientData(patientId).primaryCaregiverUid == request.auth.uid
+        && patientData(patientId).isActive == true
+        && exists(
+          /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
+        ).data.isActive == true
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
+        ).data.role == "primary";
+    }
+
+    function isActiveFamilyMember(patientId) {
+      return signedIn()
+        && patientExists(patientId)
+        && exists(
+          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+        ).data.userId == request.auth.uid
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+        ).data.isActive == true;
+    }
+
+    function hasFamilyPermission(patientId, permission) {
+      return isActiveFamilyMember(patientId)
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+        ).data.permissions[permission] == true;
+    }
+
+    function canViewPatient(patientId) {
+      return isPrimaryCaregiver(patientId)
+        || hasFamilyPermission(patientId, "viewPatientProfile");
+    }
+
+    function canViewLocation(patientId) {
+      return isPrimaryCaregiver(patientId)
+        || hasFamilyPermission(patientId, "viewLocation");
+    }
+
+    function canViewAlerts(patientId) {
+      return isPrimaryCaregiver(patientId)
+        || hasFamilyPermission(patientId, "viewAlerts");
+    }
+
+    function canSendEmergency(patientId) {
+      return isPrimaryCaregiver(patientId)
+        || hasFamilyPermission(patientId, "sendEmergency");
+    }
+
+    // =========================================
+    // 3. USERS
+    // =========================================
+
+    match /users/{userId} {
+
+      // Users can read their own account only.
+      allow read: if isSelf(userId);
+
+      // Account creation and deletion are not
+      // allowed directly from the client.
+      allow create, delete: if false;
+
+      // Users can update profile fields only.
+      // They cannot change role, patientId,
+      // isActive, or profileCompleted.
+      allow update: if isSelf(userId)
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "fullName",
+            "phoneE164",
+            "updatedAt"
+          ]);
+    }
+
+    // =========================================
+    // 4. PATIENTS
+    // =========================================
+
+    match /patients/{patientId} {
+
+      allow read: if canViewPatient(patientId);
+
+      // Patient creation is disabled from the client.
+      // Existing patient documents remain accessible.
+      allow create, delete: if false;
+
+      // Only the Primary Caregiver can update
+      // the patient document.
+      // The primaryCaregiverUid cannot be changed
+      // through a normal update.
+      allow update: if isPrimaryCaregiver(patientId)
+        && request.resource.data.primaryCaregiverUid
+          == resource.data.primaryCaregiverUid;
+
+      // =======================================
+      // 4A. CAREGIVER ASSIGNMENTS
+      // =======================================
+
+      match /caregiverAssignments/{caregiverUid} {
+
+        allow read: if isPrimaryCaregiver(patientId)
+          || (
+            isSelf(caregiverUid)
+            && resource.data.isActive == true
+          );
+
+        // Membership creation and changes are
+        // restricted to trusted setup/admin work.
+        allow create, update, delete: if false;
+      }
+
+      // =======================================
+      // 4B. FAMILY MEMBERS
+      // =======================================
+
+     match /familyMembers/{familyUid} {
+
+  // A family member can read their own document.
+  allow get: if isSelf(familyUid);
+
+  // Primary Caregiver can read family membership documents.
+  allow read: if isPrimaryCaregiver(patientId);
+
+  // Membership modifications are not allowed from Flutter.
+  allow create, update, delete: if false;
+}
+
+      // =======================================
+      // 4C. FAMILIAR PERSONS
+      // =======================================
+
+      match /familiarPersons/{personId} {
+
+        allow read: if isPrimaryCaregiver(patientId)
+          || hasFamilyPermission(patientId, "viewPeople");
+
+        allow create, update, delete:
+          if isPrimaryCaregiver(patientId);
+      }
+
+      // =======================================
+      // 4D. EMERGENCY CONTACTS
+      // =======================================
+
+      match /emergencyContacts/{contactId} {
+
+        allow read: if isPrimaryCaregiver(patientId)
+          || hasFamilyPermission(patientId, "viewPatientInfo");
+
+        allow create, update, delete:
+          if isPrimaryCaregiver(patientId);
+      }
+
+      // =======================================
+      // 4E. EMERGENCY ALERTS
+      // =======================================
+
+      match /emergencyAlerts/{alertId} {
+
+        // Read alert details according to permissions.
+        allow read: if canViewAlerts(patientId)
+          || canSendEmergency(patientId);
+
+        // A linked user with emergency permission
+        // can create an alert for this patient.
+        allow create: if canSendEmergency(patientId)
+          && request.resource.data.patientId == patientId
+          && request.resource.data.triggeredBy == request.auth.uid;
+
+        // Only Primary Caregiver can update or delete
+        // the main alert document.
+        allow update, delete:
+          if isPrimaryCaregiver(patientId);
+
+        // Each recipient has an independent ringing state.
+        match /recipients/{recipientUid} {
+
+          allow read: if isSelf(recipientUid)
+            || isPrimaryCaregiver(patientId);
+
+          // A recipient can stop ringing only
+          // on their own device/account.
+          allow update: if isSelf(recipientUid)
+            && resource.data.recipientUserId == request.auth.uid
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "ringingStopped",
+                "ringingStoppedAt",
+                "openedAt"
+              ]);
+
+          // Recipient records must be created
+          // by trusted setup or notification logic.
+          allow create, delete: if false;
+        }
+      }
+
+      // =======================================
+      // 4F. VOICE NOTES
+      // =======================================
+
+      match /voiceNotes/{noteId} {
+
+        // Voice Notes are Primary-only.
+        allow read: if isPrimaryCaregiver(patientId);
+
+        allow create: if isPrimaryCaregiver(patientId)
+          && request.resource.data.createdBy == request.auth.uid;
+
+        allow update: if isPrimaryCaregiver(patientId);
+
+        allow delete: if isPrimaryCaregiver(patientId);
+      }
+    }
+
+    // =========================================
+    // 5. DEVICES
+    // =========================================
+
+   match /devices/{deviceId} {
+
+  // Only the Primary Caregiver can read device information.
+  allow read: if signedIn()
+    && resource.data.patientId is string
+    && isPrimaryCaregiver(resource.data.patientId);
+
+  // Device registration and status updates are
+  // disabled from the client for now.
+  allow create, update, delete: if false;
+}
+
+    // =========================================
+    // 6. NOTIFICATIONS
+    // =========================================
+
+    match /notifications/{notificationId} {
+
+      // A user can read their own notifcations only.
+      allow read: if signedIn()
+        && resource.data.recipientUserId == request.auth.uid;
+
+      // A user can only update read status fields.
+      allow update: if signedIn()i
+        && resource.data.recipientUserId == request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "isRead",
+            "readAt"
+          ]);
+
+      // Notification creation/deletion is reserved
+      // for trusted notification logic.
+      allow create, delete: if false;
+    }
+
+    // =========================================
+    // 7. DEFAULT DENY
+    // =========================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
