@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'login_screen.dart';
 import 'local_auth_service.dart';
 
+import 'package:intl_phone_field/intl_phone_field.dart';
+
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
 
@@ -26,6 +28,10 @@ class _SignupScreenState extends State<SignupScreen> {
 
   final nameController = TextEditingController();
   final emailController = TextEditingController();
+  final phoneController = TextEditingController();
+  String completePhoneNumber = '';
+  final phoneFieldKey = GlobalKey<FormFieldState>();
+  String selectedDialCode = '+962';
   final passwordController = TextEditingController();
   final confirmPasswordController = TextEditingController();
   final deviceIdController = TextEditingController();
@@ -37,6 +43,7 @@ class _SignupScreenState extends State<SignupScreen> {
   Future<void> createAccount() async {
     final name = nameController.text.trim();
     final email = emailController.text.trim();
+    final phone = completePhoneNumber.trim();
     final password = passwordController.text;
     final confirmPassword = confirmPasswordController.text;
     final deviceId = deviceIdController.text.trim();
@@ -56,6 +63,13 @@ class _SignupScreenState extends State<SignupScreen> {
       errorMessage = getText(
         'Please enter a valid email address.',
         'يرجى إدخال بريد إلكتروني صحيح.',
+      );
+    } else if (phoneController.text.trim().isEmpty ||
+        !RegExp(r'^\+[1-9]\d{1,14}$').hasMatch(phone) ||
+        phoneFieldKey.currentState?.validate() != true) {
+      errorMessage = getText(
+        'Please enter a valid phone number.',
+        'يرجى إدخال رقم هاتف صحيح.',
       );
     } else if (password.length < 6) {
       errorMessage = getText(
@@ -262,7 +276,45 @@ class _SignupScreenState extends State<SignupScreen> {
                 icon: Icons.mail_outline,
                 keyboardType: TextInputType.emailAddress,
               ),
+              const SizedBox(height: 18),
 
+              _fieldLabel(getText('Phone Number', 'رقم الهاتف')),
+
+              IntlPhoneField(
+                key: phoneFieldKey,
+                controller: phoneController,
+                initialCountryCode: 'JO',
+                languageCode: getText('en', 'ar'),
+                decoration: InputDecoration(
+                  hintText: getText('Phone number', 'رقم الهاتف'),
+                  counterText: '',
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 18,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(15),
+                    borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(15),
+                    borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(15),
+                    borderSide: BorderSide(color: purple, width: 1.5),
+                  ),
+                ),
+                onChanged: (phone) {
+                  selectedDialCode = phone.countryCode;
+                  completePhoneNumber = phone.completeNumber;
+                },
+                onCountryChanged: (country) {
+                  selectedDialCode = '+${country.dialCode}';
+                  completePhoneNumber =
+                      '$selectedDialCode${phoneController.text.trim()}';
+                },
+              ),
               const SizedBox(height: 22),
 
               // Password

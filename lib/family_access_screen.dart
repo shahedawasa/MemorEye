@@ -514,6 +514,26 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
     if (!isPrimaryCaregiver) {
       return Scaffold(
         backgroundColor: Colors.white,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          automaticallyImplyLeading: false,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: darkPurple),
+            onPressed: () => Navigator.pop(context),
+            tooltip: t('Back', 'رجوع'),
+          ),
+          title: Text(
+            t('Family Access', 'إدارة وصول العائلة'),
+            style: const TextStyle(
+              color: darkPurple,
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          centerTitle: true,
+        ),
         body: SafeArea(
           child: Center(
             child: Padding(
@@ -559,6 +579,26 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
 
     return Scaffold(
       backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        automaticallyImplyLeading: false,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: darkPurple),
+          onPressed: () => Navigator.pop(context),
+          tooltip: t('Back', 'رجوع'),
+        ),
+        title: Text(
+          t('Family Access', 'إدارة وصول العائلة'),
+          style: const TextStyle(
+            color: darkPurple,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        centerTitle: true,
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 25, 20, 25),
