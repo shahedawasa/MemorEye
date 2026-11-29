@@ -1,1 +1,61 @@
-{"flutter":{"platforms":{"android":{"default":{"projectId":"memoreye-a2047","appId":"1:385599022879:android:af3f65b7ef07aed99ab22a","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"memoreye-a2047","configurations":{"android":"1:385599022879:android:af3f65b7ef07aed99ab22a","ios":"1:385599022879:ios:5a08df8f0e40cb2b9ab22a","macos":"1:385599022879:ios:5a08df8f0e40cb2b9ab22a","web":"1:385599022879:web:e360d1988e306aad9ab22a","windows":"1:385599022879:web:13a33d290f261f919ab22a"}}}}}}
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "memoreye-a2047",
+          "appId": "1:385599022879:android:af3f65b7ef07aed99ab22a",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "memoreye-a2047",
+          "configurations": {
+            "android": "1:385599022879:android:af3f65b7ef07aed99ab22a",
+            "ios": "1:385599022879:ios:5a08df8f0e40cb2b9ab22a",
+            "macos": "1:385599022879:ios:5a08df8f0e40cb2b9ab22a",
+            "web": "1:385599022879:web:e360d1988e306aad9ab22a",
+            "windows": "1:385599022879:web:13a33d290f261f919ab22a"
+          }
+        }
+      }
+    }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "disallowLegacyRuntimeConfig": true,
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "*.local"
+      ],
+      "predeploy": [
+        "npm --prefix \"$RESOURCE_DIR\" run lint"
+      ]
+    }
+  ],
+  "firestore": {
+  "rules": "firestore.rules"
+  },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "firestore": {
+      "port": 8080
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
+    "singleProjectMode": true
+  }
+}
