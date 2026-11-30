@@ -16,6 +16,29 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
+    function currentUserExists() {
+  return signedIn()
+    && exists(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    );
+}
+
+function hasCompletedCaregiverProfile(patientId) {
+  return currentUserExists()
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.isActive == true
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.role == "caregiver"
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.patientId == patientId
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.profileCompleted == true;
+}
+
     // =========================================
     // 2. PATIENT MEMBERSHIP
     // =========================================
@@ -33,7 +56,7 @@ service cloud.firestore {
     }
 
     function isPrimaryCaregiver(patientId) {
-      return signedIn()
+      return hasCompletedCaregiverProfile(patientId)
         && patientExists(patientId)
         && patientData(patientId).primaryCaregiverUid == request.auth.uid
         && patientData(patientId).isActive == true
@@ -132,8 +155,24 @@ service cloud.firestore {
       // The primaryCaregiverUid cannot be changed
       // through a normal update.
       allow update: if isPrimaryCaregiver(patientId)
-        && request.resource.data.primaryCaregiverUid
-          == resource.data.primaryCaregiverUid;
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "fullName",
+            "dateOfBirth",
+            "gender",
+            "nationality",
+            "maritalStatus",
+            "address",
+            "alzheimerStage",
+            "preferredLanguage",
+            "emergencyContact",
+            "announcementCooldownSeconds",
+            "audioMode",
+            "introductionLength",
+            "safeZone",
+            "updatedAt"
+          ]);
 
       // =======================================
       // 4A. CAREGIVER ASSIGNMENTS
