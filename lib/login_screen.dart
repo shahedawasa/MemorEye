@@ -4,11 +4,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'home_screen.dart';
 import 'signup_screen.dart';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-
-import 'caregiver_session.dart';
-
-import 'package:firebase_core/firebase_core.dart';
+import 'patient_onboarding_screen.dart';
+import 'session_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -36,6 +33,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool isLoading = false;
 
   Future<void> login() async {
+    if (isLoading) return;
     if (emailController.text.trim().isEmpty ||
         passwordController.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -54,141 +52,49 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       isLoading = true;
     });
-
     try {
-      // 1. Authenticate user
+      await SessionService.logout();
+
       final credential = await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: emailController.text.trim(),
+        email: emailController.text.trim().toLowerCase(),
         password: passwordController.text,
       );
 
-      final firebaseUser = credential.user;
-
-      if (firebaseUser == null) {
+      if (credential.user == null) {
         throw Exception('authentication-failed');
       }
 
-      final uid = firebaseUser.uid;
+      final destination = await SessionService.restoreSession();
 
-      // 2. Get user profile
-      final userDoc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .get();
-
-      if (!userDoc.exists) {
-        throw Exception('profile-not-found');
+      if (!mounted) {
+        await SessionService.logout();
+        return;
       }
 
-      final userData = userDoc.data()!;
+      switch (destination) {
+        case SessionDestination.patientOnboarding:
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const PatientOnboardingScreen()),
+            (route) => false,
+          );
+          break;
 
-      if (userData['isActive'] != true) {
-        throw Exception('inactive-user');
+        case SessionDestination.home:
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+            (route) => false,
+          );
+          break;
+
+        case SessionDestination.welcome:
+          throw Exception('authentication-failed');
       }
-
-      // 3. Get account role and patient ID
-      final accountRole = userData['role']?.toString();
-      final patientId = userData['patientId']?.toString();
-
-      if (accountRole != 'caregiver' && accountRole != 'family') {
-        throw Exception('invalid-role');
-      }
-
-      if (patientId == null || patientId.isEmpty) {
-        throw Exception('patient-not-linked');
-      }
-
-      final patientRef = FirebaseFirestore.instance
-          .collection('patients')
-          .doc(patientId);
-
-      String sessionRole;
-
-      // 4. Verify membership according to account role
-      if (accountRole == 'caregiver') {
-        final assignmentDoc = await patientRef
-            .collection('caregiverAssignments')
-            .doc(uid)
-            .get();
-
-        if (!assignmentDoc.exists) {
-          throw Exception('assignment-not-found');
-        }
-
-        final assignmentData = assignmentDoc.data()!;
-
-        if (assignmentData['isActive'] != true ||
-            assignmentData['caregiverId'] != uid) {
-          throw Exception('inactive-assignment');
-        }
-
-        if (assignmentData['role'] != 'primary') {
-          throw Exception('invalid-assignment-role');
-        }
-
-        sessionRole = 'primary';
-      } else {
-        debugPrint('FIREBASE PROJECT: ${Firebase.app().options.projectId}');
-        final familyDoc = await patientRef
-            .collection('familyMembers')
-            .doc(uid)
-            .get();
-
-        debugPrint('========== FAMILY DEBUG ==========');
-        debugPrint('AUTH UID: $uid');
-        debugPrint('PATIENT ID: ${patientRef.id}');
-        debugPrint('DOCUMENT PATH: ${familyDoc.reference.path}');
-        debugPrint('DOCUMENT EXISTS: ${familyDoc.exists}');
-
-        if (!familyDoc.exists) {
-          throw Exception('family-membership-not-found');
-        }
-
-        final familyData = familyDoc.data()!;
-
-        debugPrint('DOCUMENT USER ID: ${familyData['userId']}');
-        debugPrint('IS ACTIVE: ${familyData['isActive']}');
-
-        if (familyData['isActive'] != true || familyData['userId'] != uid) {
-          throw Exception('inactive-family-member');
-        }
-
-        debugPrint('FAMILY MEMBERSHIP VERIFIED');
-        sessionRole = 'family';
-      }
-
-      // 5. Get patient information
-      final patientDoc = await patientRef.get();
-
-      if (!patientDoc.exists) {
-        throw Exception('patient-not-found');
-      }
-
-      final patientData = patientDoc.data()!;
-
-      if (patientData['isActive'] == false) {
-        throw Exception('inactive-patient');
-      }
-
-      // 6. Save current session
-      CaregiverSession.caregiverId = uid;
-      CaregiverSession.caregiverName =
-          userData['fullName'] ?? firebaseUser.displayName ?? 'Caregiver';
-      CaregiverSession.caregiverEmail =
-          userData['email'] ?? firebaseUser.email ?? '';
-      CaregiverSession.patientId = patientId;
-      CaregiverSession.patientData = patientData;
-      CaregiverSession.caregiverRole = sessionRole;
-
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const HomeScreen()),
-      );
     } on FirebaseAuthException catch (e) {
-      await FirebaseAuth.instance.signOut();
-      CaregiverSession.clear();
+      debugPrint('AUTH ERROR CODE: ${e.code}');
+      debugPrint('AUTH ERROR MESSAGE: ${e.message}');
+      await SessionService.logout();
 
       if (!mounted) return;
 
@@ -231,8 +137,7 @@ class _LoginScreenState extends State<LoginScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
-      await FirebaseAuth.instance.signOut();
-      CaregiverSession.clear();
+      await SessionService.logout();
 
       if (!mounted) return;
 
@@ -241,8 +146,10 @@ class _LoginScreenState extends State<LoginScreen> {
       switch (e.toString()) {
         case 'Exception: profile-not-found':
           message = t(
-            'User profile was not found',
-            'لم يتم العثور على ملف المستخدم',
+            'Registration is incomplete. Return to Create Account '
+                'and use the same email and password to continue.',
+            'التسجيل غير مكتمل. ارجع إلى إنشاء حساب واستخدم '
+                'نفس البريد الإلكتروني وكلمة المرور لاستكمال التسجيل.',
           );
           break;
 
@@ -289,6 +196,19 @@ class _LoginScreenState extends State<LoginScreen> {
           message = t(
             'This patient profile is inactive',
             'ملف المريض غير مفعل',
+          );
+          break;
+        case 'Exception: invalid-registration-state':
+          message = t(
+            'Invalid registration state. Please contact support.',
+            'حالة التسجيل غير صحيحة. يرجى التواصل مع الدعم.',
+          );
+          break;
+
+        case 'Exception: invalid-patient-owner':
+          message = t(
+            'You are not authorized to access this patient.',
+            'ليس لديك صلاحية الوصول إلى هذا المريض.',
           );
           break;
 

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'login_screen.dart';
 import 'language_service.dart';
 import 'l10n/app_localizations.dart';
 
@@ -406,7 +405,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             AppLocalizations.of(context)!.accountSettings,
             CaregiverSession.caregiverName ?? '',
             () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const AccountSettingsScreen()));
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AccountSettingsScreen(),
+                ),
+              );
             },
           ),
           _settingDivider(),
@@ -415,7 +419,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             AppLocalizations.of(context)!.patientSettings,
             AppLocalizations.of(context)!.patientDescription,
             () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const PatientInfoScreen()));
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PatientInfoScreen()),
+              );
             },
           ),
           _settingDivider(),
@@ -424,7 +431,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             AppLocalizations.of(context)!.notificationSettings,
             AppLocalizations.of(context)!.notificationDescription,
             () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationSettingsScreen()));
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const NotificationSettingsScreen(),
+                ),
+              );
             },
           ),
           _settingDivider(),
@@ -433,7 +445,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             AppLocalizations.of(context)!.privacySecurity,
             AppLocalizations.of(context)!.privacyDescription,
             () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const PrivacySecurityScreen()));
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const PrivacySecurityScreen(),
+                ),
+              );
             },
           ),
           _settingDivider(),
@@ -442,7 +459,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             AppLocalizations.of(context)!.deviceSettings,
             AppLocalizations.of(context)!.deviceDescription,
             () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const DeviceInfoScreen()));
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DeviceInfoScreen()),
+              );
             },
           ),
         ],
@@ -532,9 +552,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             activeThumbColor: Colors.white,
             activeTrackColor: const Color(0xFF009688),
             onChanged: (value) {
-              showMessage(isArabic
-                  ? 'المصادقة البيومترية غير مفعّلة بعد. ستتوفر بعد إضافة تكامل آمن.'
-                  : 'Biometric authentication is not implemented yet.');
+              showMessage(
+                isArabic
+                    ? 'المصادقة البيومترية غير مفعّلة بعد. ستتوفر بعد إضافة تكامل آمن.'
+                    : 'Biometric authentication is not implemented yet.',
+              );
             },
           ),
         ],
@@ -548,6 +570,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await FirebaseAuth.instance.signOut();
 
       CaregiverSession.clear();
+      PatientInfoDraft.clear();
 
       if (!mounted) return;
 

@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
 
 import 'login_screen.dart';
-import 'local_auth_service.dart';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+
+import 'firebase_auth_service.dart';
+import 'registration_service.dart';
 
 import 'package:intl_phone_field/intl_phone_field.dart';
 
@@ -30,31 +36,48 @@ class _SignupScreenState extends State<SignupScreen> {
   final emailController = TextEditingController();
   final phoneController = TextEditingController();
   String completePhoneNumber = '';
-  final phoneFieldKey = GlobalKey<FormFieldState>();
+  final phoneFieldKey = GlobalKey<FormState>();
   String selectedDialCode = '+962';
   final passwordController = TextEditingController();
   final confirmPasswordController = TextEditingController();
   final deviceIdController = TextEditingController();
+  final activationCodeController = TextEditingController();
 
   String getText(String english, String arabic) {
     return isArabic ? arabic : english;
   }
 
   Future<void> createAccount() async {
+    if (isLoading) return;
+
     final name = nameController.text.trim();
-    final email = emailController.text.trim();
+    final email = emailController.text.trim().toLowerCase();
     final phone = completePhoneNumber.trim();
+    debugPrint('Phone input length: ${phoneController.text.length}');
+    debugPrint('Complete phone length: ${phone.length}');
+    debugPrint('Phone regex: ${RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(phone)}');
+    debugPrint(
+      'Phone field state exists: ${phoneFieldKey.currentState != null}',
+    );
+    debugPrint('Phone validation: ${phoneFieldKey.currentState?.validate()}');
     final password = passwordController.text;
     final confirmPassword = confirmPasswordController.text;
     final deviceId = deviceIdController.text.trim();
+    final activationCode = activationCodeController.text.trim();
 
     String? errorMessage;
 
-    if (name.isEmpty ||
+    if (!isPrimary) {
+      errorMessage = getText(
+        'Family registration is not available yet.',
+        'تسجيل أفراد العائلة غير متاح حالياً.',
+      );
+    } else if (name.isEmpty ||
         email.isEmpty ||
         password.isEmpty ||
         confirmPassword.isEmpty ||
-        deviceId.isEmpty) {
+        deviceId.isEmpty ||
+        activationCode.isEmpty) {
       errorMessage = getText(
         'Please fill in all fields.',
         'يرجى تعبئة جميع الحقول.',
@@ -65,7 +88,7 @@ class _SignupScreenState extends State<SignupScreen> {
         'يرجى إدخال بريد إلكتروني صحيح.',
       );
     } else if (phoneController.text.trim().isEmpty ||
-        !RegExp(r'^\+[1-9]\d{1,14}$').hasMatch(phone) ||
+        !RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(phone) ||
         phoneFieldKey.currentState?.validate() != true) {
       errorMessage = getText(
         'Please enter a valid phone number.',
@@ -81,6 +104,13 @@ class _SignupScreenState extends State<SignupScreen> {
         'Passwords do not match.',
         'كلمتا المرور غير متطابقتين.',
       );
+    } else if (!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(deviceId)) {
+      errorMessage = getText('Invalid Device ID.', 'معرّف الجهاز غير صالح.');
+    } else if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(activationCode)) {
+      errorMessage = getText(
+        'Invalid activation code format.',
+        'صيغة رمز التفعيل غير صحيحة.',
+      );
     }
 
     if (errorMessage != null) {
@@ -89,39 +119,93 @@ class _SignupScreenState extends State<SignupScreen> {
       return;
     }
 
-    setState(() {
-      isLoading = true;
-    });
+    setState(() => isLoading = true);
 
     try {
-      final result = await LocalAuthService.register(
-        fullName: name,
-        email: email,
-        password: password,
-        accountType: isPrimary ? 'Primary Caregiver' : 'Family member',
-        deviceId: deviceId,
-      );
+      await FirebaseAuthService.logout();
 
-      if (!mounted) return;
+      UserCredential credential;
 
-      if (result == 'email-already-exists') {
+      try {
+        credential = await FirebaseAuthService.createAccount(
+          email: email,
+          password: password,
+        );
+      } on FirebaseAuthException catch (e) {
+        if (e.code != 'email-already-in-use') {
+          rethrow;
+        }
+
+        credential = await FirebaseAuthService.login(
+          email: email,
+          password: password,
+        );
+      }
+
+      final user = credential.user;
+
+      if (user == null) {
+        throw StateError('Authentication failed.');
+      }
+
+      final userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get(const GetOptions(source: Source.server));
+
+      if (userDoc.exists) {
+        await FirebaseAuthService.logout();
+
+        if (!mounted) return;
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               getText(
-                'An account with this email already exists.',
-                'يوجد حساب مسجل بهذا البريد الإلكتروني.',
+                'Account already registered. Please log in.',
+                'الحساب مسجل بالفعل. يرجى تسجيل الدخول.',
               ),
             ),
           ),
         );
+
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+        );
+
         return;
       }
+
+      final result = await RegistrationService.registerPrimaryCaregiver(
+        fullName: name,
+        phoneE164: phone,
+        deviceId: deviceId,
+        activationCode: activationCode,
+      );
+
+      if (result['success'] != true ||
+          result['uid'] != user.uid ||
+          result['profileCompleted'] != false ||
+          result['nextStep'] != 'completePatientProfile') {
+        throw StateError('Unexpected registration response.');
+      }
+
+      activationCodeController.clear();
+      passwordController.clear();
+      confirmPasswordController.clear();
+
+      await FirebaseAuthService.logout();
+
+      if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            getText('Account created successfully!', 'تم إنشاء الحساب بنجاح!'),
+            getText(
+              'Device activated. Patient profile is pending.',
+              'تم تفعيل الجهاز. بيانات المريض غير مكتملة.',
+            ),
           ),
           backgroundColor: purple,
         ),
@@ -129,7 +213,30 @@ class _SignupScreenState extends State<SignupScreen> {
 
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (context) => const LoginScreen()),
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            getText(
+              'Authentication failed: ${e.code}',
+              'فشلت المصادقة: ${e.code}',
+            ),
+          ),
+        ),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            getText('Registration failed: ${e.code}', 'فشل التسجيل: ${e.code}'),
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -138,17 +245,19 @@ class _SignupScreenState extends State<SignupScreen> {
         SnackBar(
           content: Text(
             getText(
-              'Something went wrong. Please try again.',
-              'حدث خطأ، يرجى المحاولة مرة أخرى.',
+              'Registration could not be confirmed. Please try again.',
+              'تعذر تأكيد التسجيل. يرجى المحاولة مرة أخرى.',
             ),
           ),
         ),
       );
     } finally {
-      if (mounted) {
-        setState(() {
-          isLoading = false;
-        });
+      try {
+        await FirebaseAuthService.logout();
+      } finally {
+        if (mounted) {
+          setState(() => isLoading = false);
+        }
       }
     }
   }
@@ -160,6 +269,8 @@ class _SignupScreenState extends State<SignupScreen> {
     passwordController.dispose();
     confirmPasswordController.dispose();
     deviceIdController.dispose();
+    activationCodeController.dispose();
+    phoneController.dispose();
     super.dispose();
   }
 
@@ -280,41 +391,44 @@ class _SignupScreenState extends State<SignupScreen> {
 
               _fieldLabel(getText('Phone Number', 'رقم الهاتف')),
 
-              IntlPhoneField(
+              Form(
                 key: phoneFieldKey,
-                controller: phoneController,
-                initialCountryCode: 'JO',
-                languageCode: getText('en', 'ar'),
-                decoration: InputDecoration(
-                  hintText: getText('Phone number', 'رقم الهاتف'),
-                  counterText: '',
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 18,
+                child: IntlPhoneField(
+                  controller: phoneController,
+                  initialCountryCode: 'JO',
+                  languageCode: getText('en', 'ar'),
+                  decoration: InputDecoration(
+                    hintText: getText('Phone number', 'رقم الهاتف'),
+                    counterText: '',
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 18,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(15),
+                      borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(15),
+                      borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(15),
+                      borderSide: BorderSide(color: purple, width: 1.5),
+                    ),
                   ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(15),
-                    borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(15),
-                    borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(15),
-                    borderSide: BorderSide(color: purple, width: 1.5),
-                  ),
+                  onChanged: (phone) {
+                    selectedDialCode = phone.countryCode;
+                    completePhoneNumber = phone.completeNumber;
+                  },
+                  onCountryChanged: (country) {
+                    selectedDialCode = '+${country.dialCode}';
+                    completePhoneNumber =
+                        '$selectedDialCode${phoneController.text.trim()}';
+                  },
                 ),
-                onChanged: (phone) {
-                  selectedDialCode = phone.countryCode;
-                  completePhoneNumber = phone.completeNumber;
-                },
-                onCountryChanged: (country) {
-                  selectedDialCode = '+${country.dialCode}';
-                  completePhoneNumber =
-                      '$selectedDialCode${phoneController.text.trim()}';
-                },
               ),
+
               const SizedBox(height: 22),
 
               // Password
@@ -374,6 +488,28 @@ class _SignupScreenState extends State<SignupScreen> {
                     ? getText('Device ID is required', 'معرّف الجهاز مطلوب')
                     : null,
               ),
+              if (isPrimary) ...[
+                const SizedBox(height: 22),
+
+                _fieldLabel(getText('Activation Code', 'رمز التفعيل')),
+
+                _inputField(
+                  controller: activationCodeController,
+                  hint: getText('Enter Activation Code', 'أدخل رمز التفعيل'),
+                  icon: Icons.vpn_key_outlined,
+                  obscureText: true,
+                ),
+
+                const SizedBox(height: 8),
+
+                Text(
+                  getText(
+                    'Use the activation code provided with your device.',
+                    'استخدم رمز التفعيل المرفق مع جهازك.',
+                  ),
+                  style: const TextStyle(fontSize: 12, color: subtitle),
+                ),
+              ],
 
               const SizedBox(height: 28),
 

@@ -8,15 +8,51 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'l10n/app_localizations.dart';
 
 import 'language_service.dart';
+import 'session_gate.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
-import 'firebase_options.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 
-void main() async {
+import 'legacy_auth_cleanup.dart';
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await LegacyAuthCleanup.run();
+  debugPrint('Legacy authentication cleanup completed');
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  const useEmulators = bool.fromEnvironment(
+    'USE_FIREBASE_EMULATORS',
+    defaultValue: true,
+  );
+
+  if (!useEmulators) {
+    throw StateError('Production Firebase is disabled during development.');
+  }
+
+  await Firebase.initializeApp(
+    options: const FirebaseOptions(
+      apiKey: 'demo-api-key',
+      appId: '1:123456789:web:memoreye',
+      messagingSenderId: '123456789',
+      projectId: 'demo-memoreye',
+    ),
+  );
+
+  await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
+
+  FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8080);
+
+  FirebaseFunctions.instanceFor(region: 'us-central1')
+      .useFunctionsEmulator('127.0.0.1', 5001);
+
+  debugPrint('==============================');
+  debugPrint('MemorEye: DEVELOPMENT MODE');
+  debugPrint('Firebase project: ${Firebase.app().options.projectId}');
+  debugPrint('Firebase Emulators configured');
+  debugPrint('==============================');
 
   await LanguageService.loadLanguage();
 
@@ -66,7 +102,7 @@ class _MemorEyeAppState extends State<MemorEyeApp> {
             fontFamily: 'Roboto',
             colorScheme: ColorScheme.fromSeed(seedColor: AppColors.purple),
           ),
-          home: const WelcomeScreen(),
+          home: const SessionGate(),
         );
       },
     );
@@ -174,7 +210,9 @@ class WelcomeScreen extends StatelessWidget {
                                     borderRadius: BorderRadius.circular(25),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: Colors.black.withValues(alpha: 0.10),
+                                        color: Colors.black.withValues(
+                                          alpha: 0.10,
+                                        ),
                                         blurRadius: 15,
                                         offset: const Offset(0, 5),
                                       ),
