@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 
 import 'caregiver_session.dart';
 import 'language_service.dart';
@@ -21,36 +23,91 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
 
   bool get isArabic => LanguageService.currentLocale.value.languageCode == 'ar';
 
-  late final List<FamilyMember> familyMembers = [
-    FamilyMember(
-      name: 'Michael Mitchell',
-      email: 'michael@mitchell.com',
-      initials: 'MM',
-      permissions: {
-        'profile': true,
-        'people': true,
-        'location': true,
-        'voice': false,
-        'alerts': true,
-        'emergency': true,
-        'patientInfo': false,
-      },
-    ),
-    FamilyMember(
-      name: 'Emma Mitchell',
-      email: 'emma@mitchell.com',
-      initials: 'EM',
-      permissions: {
-        'profile': true,
-        'people': false,
-        'location': true,
-        'voice': false,
-        'alerts': true,
-        'emergency': true,
-        'patientInfo': false,
-      },
-    ),
-  ];
+  static final _db = FirebaseFirestore.instance;
+
+  static final _functions = FirebaseFunctions.instanceFor(
+    region: 'us-central1',
+  );
+
+  static const _permissionMapping = {
+    'profile': 'viewPatientProfile',
+    'people': 'viewPeople',
+    'location': 'viewLocation',
+    'voice': 'voiceNotes',
+    'alerts': 'viewAlerts',
+    'emergency': 'sendEmergency',
+    'patientInfo': 'viewPatientInfo',
+  };
+
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _familyStream;
+
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    final patientId = CaregiverSession.patientId;
+
+    if (isPrimaryCaregiver && patientId != null && patientId.isNotEmpty) {
+      _familyStream = _db
+          .collection('patients')
+          .doc(patientId)
+          .collection('familyMembers')
+          .where('isActive', isEqualTo: true)
+          .snapshots(includeMetadataChanges: true);
+    }
+  }
+
+  FamilyMember _memberFromDocument(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final data = doc.data();
+
+    final name = data['fullName']?.toString().trim() ?? '';
+
+    final displayName = name.isNotEmpty
+        ? name
+        : t('Family member', 'فرد من العائلة');
+
+    final initials = displayName
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part[0])
+        .join()
+        .toUpperCase();
+
+    final rawPermissions = data['permissions'];
+
+    final permissions = <String, bool>{};
+
+    for (final entry in _permissionMapping.entries) {
+      permissions[entry.key] =
+          rawPermissions is Map && rawPermissions[entry.value] == true;
+    }
+
+    return FamilyMember(
+      uid: doc.id,
+      name: displayName,
+      email: data['email']?.toString() ?? '',
+      initials: initials,
+      relationshipToPatient: data['relationshipToPatient']?.toString() ?? '',
+      permissions: permissions,
+    );
+  }
+
+  Map<String, bool> _toBackendPermissions(Map<String, bool> uiPermissions) {
+    final result = <String, bool>{};
+
+    for (final entry in _permissionMapping.entries) {
+      result[entry.value] = uiPermissions[entry.key] == true;
+    }
+
+    result['sendEmergency'] = true;
+
+    return result;
+  }
 
   String get primaryName =>
       CaregiverSession.caregiverName ??
@@ -63,6 +120,62 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
       (isArabic ? 'المريض' : 'Patient');
 
   String t(String english, String arabic) => isArabic ? arabic : english;
+
+  Future<bool> _savePermissions(
+    FamilyMember member,
+    Map<String, bool> permissions,
+  ) async {
+    if (!isPrimaryCaregiver || _isSaving) {
+      return false;
+    }
+
+    setState(() => _isSaving = true);
+
+    try {
+      final result = await _functions
+          .httpsCallable('updateFamilyPermissions')
+          .call({
+            'familyUid': member.uid,
+            'permissions': _toBackendPermissions(permissions),
+          });
+
+      final data = result.data;
+
+      if (data is! Map || data['success'] != true) {
+        throw Exception('permission-update-failed');
+      }
+
+      if (!mounted) return false;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t('Permissions updated successfully', 'تم تحديث الصلاحيات بنجاح'),
+          ),
+          backgroundColor: green,
+        ),
+      );
+
+      return true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t('Unable to update permissions', 'تعذر تحديث الصلاحيات'),
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+  }
 
   void _showPermissions(FamilyMember member) {
     if (!isPrimaryCaregiver) return;
@@ -206,12 +319,17 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: ElevatedButton.icon(
-                            onPressed: () {
-                              setState(() {
-                                member.permissions = temporaryPermissions;
-                                member.permissions['emergency'] = true;
-                              });
-                              Navigator.pop(sheetContext);
+                            onPressed: () async {
+                              if (_isSaving) return;
+
+                              final success = await _savePermissions(
+                                member,
+                                temporaryPermissions,
+                              );
+
+                              if (success && sheetContext.mounted) {
+                                Navigator.pop(sheetContext);
+                              }
                             },
                             icon: const Icon(Icons.check, size: 18),
                             label: Text(t('Save', 'حفظ')),
@@ -267,10 +385,51 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
       ),
     );
 
-    if (confirmed == true) {
-      setState(() {
-        familyMembers.remove(member);
+    if (confirmed != true || !mounted || _isSaving) {
+      return;
+    }
+
+    setState(() => _isSaving = true);
+
+    try {
+      final result = await _functions.httpsCallable('removeFamilyMember').call({
+        'familyUid': member.uid,
       });
+
+      final data = result.data;
+
+      if (data is! Map || data['success'] != true) {
+        throw Exception('remove-member-failed');
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              'Family member removed successfully',
+              'تم إزالة فرد العائلة بنجاح',
+            ),
+          ),
+          backgroundColor: green,
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t('Unable to remove family member', 'تعذر إزالة فرد العائلة'),
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
@@ -608,11 +767,96 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
               _primaryCard(),
               const SizedBox(height: 14),
 
-              ...familyMembers.map(
-                (member) => Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: _memberCard(member),
-                ),
+              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: _familyStream,
+                builder: (context, snapshot) {
+                  if (_familyStream == null) {
+                    return Center(
+                      child: Text(
+                        t(
+                          'Unable to load family members',
+                          'تعذر تحميل أفراد العائلة',
+                        ),
+                      ),
+                    );
+                  }
+
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Text(
+                        t(
+                          'Unable to load family members',
+                          'تعذر تحميل أفراد العائلة',
+                        ),
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    );
+                  }
+
+                  if (!snapshot.hasData) {
+                    return const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: CircularProgressIndicator(color: purple),
+                      ),
+                    );
+                  }
+
+                  if (snapshot.data!.metadata.isFromCache) {
+                    return Center(
+                      child: Text(
+                        t(
+                          'Waiting for server connection...',
+                          'بانتظار الاتصال بالخادم...',
+                        ),
+                        style: const TextStyle(color: subtitle),
+                      ),
+                    );
+                  }
+
+                  final members = snapshot.data!.docs
+                      .map(_memberFromDocument)
+                      .toList();
+
+                  if (members.isEmpty) {
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(24),
+                      decoration: _cardDecoration(),
+                      child: Column(
+                        children: [
+                          const Icon(
+                            Icons.people_outline,
+                            color: purple,
+                            size: 40,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            t(
+                              'No family members yet',
+                              'لا يوجد أفراد عائلة حالياً',
+                            ),
+                            style: const TextStyle(
+                              color: darkPurple,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  return Column(
+                    children: members
+                        .map(
+                          (member) => Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: _memberCard(member),
+                          ),
+                        )
+                        .toList(),
+                  );
+                },
               ),
             ],
           ),
@@ -623,15 +867,19 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
 }
 
 class FamilyMember {
+  final String uid;
   final String name;
   final String email;
   final String initials;
-  Map<String, bool> permissions;
+  final String relationshipToPatient;
+  final Map<String, bool> permissions;
 
   FamilyMember({
+    required this.uid,
     required this.name,
     required this.email,
     required this.initials,
+    required this.relationshipToPatient,
     required this.permissions,
   });
 }

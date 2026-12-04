@@ -27,16 +27,16 @@ function hasCompletedCaregiverProfile(patientId) {
   return currentUserExists()
     && get(
       /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.isActive == true
+    ).data.get("isActive", false) == true
     && get(
       /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.role == "caregiver"
+    ).data.get("role", "") == "caregiver"
     && get(
       /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.patientId == patientId
+    ).data.get("patientId", "") == patientId
     && get(
       /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.profileCompleted == true;
+    ).data.get("profileCompleted", false) == true;
 }
 
     // =========================================
@@ -58,38 +58,54 @@ function hasCompletedCaregiverProfile(patientId) {
     function isPrimaryCaregiver(patientId) {
       return hasCompletedCaregiverProfile(patientId)
         && patientExists(patientId)
-        && patientData(patientId).primaryCaregiverUid == request.auth.uid
-        && patientData(patientId).isActive == true
+        && patientData(patientId).get("primaryCaregiverUid", "") == request.auth.uid
+        && patientData(patientId).get("isActive", false) == true
         && exists(
           /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
         )
         && get(
           /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
-        ).data.isActive == true
+        ).data.get("isActive", false) == true
         && get(
           /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
-        ).data.role == "primary";
+        ).data.get("role", "") == "primary"
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/caregiverAssignments/$(request.auth.uid)
+        ).data.get("caregiverId", "") == request.auth.uid;
     }
 
     function isActiveFamilyMember(patientId) {
-      return signedIn()
-        && patientExists(patientId)
-        && exists(
-          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
-        )
-        && get(
-          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
-        ).data.userId == request.auth.uid
-        && get(
-          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
-        ).data.isActive == true;
-    }
+   return currentUserExists()
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.get("isActive", false) == true
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.get("role", "") == "family"
+    && get(
+      /databases/$(database)/documents/users/$(request.auth.uid)
+    ).data.get("patientId", "") == patientId
+    && patientExists(patientId)
+    && patientData(patientId).get("isActive", false) == true
+    && exists(
+      /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+    )
+    && get(
+      /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+    ).data.get("userId", "") == request.auth.uid
+    && get(
+      /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+    ).data.get("isActive", false) == true;
+  }
 
     function hasFamilyPermission(patientId, permission) {
       return isActiveFamilyMember(patientId)
         && get(
           /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
-        ).data.permissions[permission] == true;
+        ).data.get("permissions", {}) is map
+        && get(
+          /databases/$(database)/documents/patients/$(patientId)/familyMembers/$(request.auth.uid)
+        ).data.get("permissions", {}).get(permission, false) == true;
     }
 
     function canViewPatient(patientId) {
@@ -144,35 +160,48 @@ function hasCompletedCaregiverProfile(patientId) {
 
     match /patients/{patientId} {
 
-      allow read: if canViewPatient(patientId);
+      allow read: if isPrimaryCaregiver(patientId);
 
       // Patient creation is disabled from the client.
       // Existing patient documents remain accessible.
       allow create, delete: if false;
 
-      // Only the Primary Caregiver can update
-      // the patient document.
-      // The primaryCaregiverUid cannot be changed
-      // through a normal update.
-      allow update: if isPrimaryCaregiver(patientId)
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            "fullName",
-            "dateOfBirth",
-            "gender",
-            "nationality",
-            "maritalStatus",
-            "address",
-            "alzheimerStage",
-            "preferredLanguage",
-            "emergencyContact",
-            "announcementCooldownSeconds",
-            "audioMode",
-            "introductionLength",
-            "safeZone",
-            "updatedAt"
-          ]);
+      // Patient profile updates must go through Cloud Functions.
+// Only non-shared settings can be updated directly.
+allow update: if isPrimaryCaregiver(patientId)
+  && request.resource.data.diff(resource.data)
+    .affectedKeys()
+    .hasOnly([
+      "announcementCooldownSeconds",
+      "audioMode",
+      "introductionLength",
+      "safeZone",
+      "updatedAt"
+    ]);
+    // =======================================
+    // SHARED PATIENT DATA
+    // =======================================
+
+     match /sharedData/{dataId} {
+
+       allow get: if isPrimaryCaregiver(patientId)
+         || (
+           dataId == "profile"
+           && hasFamilyPermission(patientId, "viewPatientProfile")
+         )
+         || (
+           dataId == "personalInfo"
+           && hasFamilyPermission(patientId, "viewPatientInfo")
+         )
+         || (
+           dataId == "location"
+           && hasFamilyPermission(patientId, "viewLocation")
+         );
+
+        allow list: if false;
+
+        allow create, update, delete: if false;
+    }
 
       // =======================================
       // 4A. CAREGIVER ASSIGNMENTS
@@ -195,17 +224,19 @@ function hasCompletedCaregiverProfile(patientId) {
       // 4B. FAMILY MEMBERS
       // =======================================
 
+
      match /familyMembers/{familyUid} {
 
-  // A family member can read their own document.
-  allow get: if isSelf(familyUid);
+     // Active family members can read their own membership.
+     allow get: if isSelf(familyUid)
+     && isActiveFamilyMember(patientId);
 
-  // Primary Caregiver can read family membership documents.
-  allow read: if isPrimaryCaregiver(patientId);
+     // Primary Caregiver can read all family memberships.
+     allow read: if isPrimaryCaregiver(patientId);
 
-  // Membership modifications are not allowed from Flutter.
-  allow create, update, delete: if false;
-}
+     // Membership changes must use Cloud Functions.
+     allow create, update, delete: if false;
+    }
 
       // =======================================
       // 4C. FAMILIAR PERSONS
@@ -240,8 +271,7 @@ function hasCompletedCaregiverProfile(patientId) {
       match /emergencyAlerts/{alertId} {
 
         // Read alert details according to permissions.
-        allow read: if canViewAlerts(patientId)
-          || canSendEmergency(patientId);
+        allow read: if canViewAlerts(patientId);
 
         // A linked user with emergency permission
         // can create an alert for this patient.
@@ -257,25 +287,25 @@ function hasCompletedCaregiverProfile(patientId) {
         // Each recipient has an independent ringing state.
         match /recipients/{recipientUid} {
 
-          allow read: if isSelf(recipientUid)
-            || isPrimaryCaregiver(patientId);
+         allow read: if isPrimaryCaregiver(patientId)
+           || (
+             isSelf(recipientUid)
+              && hasFamilyPermission(patientId, "viewAlerts")
+            );
 
-          // A recipient can stop ringing only
-          // on their own device/account.
           allow update: if isSelf(recipientUid)
+            && canViewAlerts(patientId)
             && resource.data.recipientUserId == request.auth.uid
             && request.resource.data.diff(resource.data)
               .affectedKeys()
               .hasOnly([
-                "ringingStopped",
-                "ringingStoppedAt",
-                "openedAt"
-              ]);
+                 "ringingStopped",
+                 "ringingStoppedAt",
+                 "openedAt"
+               ]);
 
-          // Recipient records must be created
-          // by trusted setup or notification logic.
           allow create, delete: if false;
-        }
+       }
       }
 
       // =======================================
@@ -284,15 +314,14 @@ function hasCompletedCaregiverProfile(patientId) {
 
       match /voiceNotes/{noteId} {
 
-        // Voice Notes are Primary-only.
-        allow read: if isPrimaryCaregiver(patientId);
+        allow read: if isPrimaryCaregiver(patientId)
+          || hasFamilyPermission(patientId, "voiceNotes");
 
         allow create: if isPrimaryCaregiver(patientId)
-          && request.resource.data.createdBy == request.auth.uid;
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.patientId == patientId;
 
-        allow update: if isPrimaryCaregiver(patientId);
-
-        allow delete: if isPrimaryCaregiver(patientId);
+        allow update, delete: if isPrimaryCaregiver(patientId);
       }
     }
 
@@ -318,13 +347,18 @@ function hasCompletedCaregiverProfile(patientId) {
 
     match /notifications/{notificationId} {
 
-      // A user can read their own notifcations only.
-      allow read: if signedIn()
-        && resource.data.recipientUserId == request.auth.uid;
 
-      // A user can only update read status fields.
-      allow update: if signedIn()
-        && resource.data.recipientUserId == request.auth.uid
+      function canAccessNotification() {
+        return currentUserExists()
+          && get(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.get("isActive", false) == true
+          && resource.data.get("recipientUserId", "") == request.auth.uid;
+      }
+
+      allow read: if canAccessNotification();
+
+      allow update: if canAccessNotification()
         && request.resource.data.diff(resource.data)
           .affectedKeys()
           .hasOnly([
@@ -332,10 +366,23 @@ function hasCompletedCaregiverProfile(patientId) {
             "readAt"
           ]);
 
-      // Notification creation/deletion is reserved
-      // for trusted notification logic.
       allow create, delete: if false;
     }
+    // =========================================
+// FAMILY INVITATIONS
+// =========================================
+
+match /familyInvitations/{invitationId} {
+  allow read, write: if false;
+}
+
+// =========================================
+// DEVICE CREDENTIALS
+// =========================================
+
+match /deviceCredentials/{deviceId} {
+  allow read, write: if false;
+}
 
     // =========================================
     // 7. DEFAULT DENY
