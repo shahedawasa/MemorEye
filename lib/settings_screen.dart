@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'language_service.dart';
 import 'l10n/app_localizations.dart';
+import 'session_service.dart';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -567,10 +568,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Logout
   Future<void> _logout() async {
     try {
-      await FirebaseAuth.instance.signOut();
-
-      CaregiverSession.clear();
-      PatientInfoDraft.clear();
+      await SessionService.logout();
 
       if (!mounted) return;
 

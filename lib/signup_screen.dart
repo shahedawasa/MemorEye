@@ -8,6 +8,8 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import 'firebase_auth_service.dart';
 import 'registration_service.dart';
+import 'session_service.dart';
+import 'patient_onboarding_screen.dart';
 
 import 'package:intl_phone_field/intl_phone_field.dart';
 
@@ -53,13 +55,6 @@ class _SignupScreenState extends State<SignupScreen> {
     final name = nameController.text.trim();
     final email = emailController.text.trim().toLowerCase();
     final phone = completePhoneNumber.trim();
-    debugPrint('Phone input length: ${phoneController.text.length}');
-    debugPrint('Complete phone length: ${phone.length}');
-    debugPrint('Phone regex: ${RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(phone)}');
-    debugPrint(
-      'Phone field state exists: ${phoneFieldKey.currentState != null}',
-    );
-    debugPrint('Phone validation: ${phoneFieldKey.currentState?.validate()}');
     final password = passwordController.text;
     final confirmPassword = confirmPasswordController.text;
     final deviceId = deviceIdController.text.trim();
@@ -121,8 +116,10 @@ class _SignupScreenState extends State<SignupScreen> {
 
     setState(() => isLoading = true);
 
+    bool keepSession = false;
+
     try {
-      await FirebaseAuthService.logout();
+      await SessionService.logout();
 
       UserCredential credential;
 
@@ -144,17 +141,59 @@ class _SignupScreenState extends State<SignupScreen> {
 
       final user = credential.user;
 
-      if (user == null) {
+      if (user == null || FirebaseAuth.instance.currentUser?.uid != user.uid) {
         throw StateError('Authentication failed.');
       }
 
-      final userDoc = await FirebaseFirestore.instance
+      final userRef = FirebaseFirestore.instance
           .collection('users')
-          .doc(user.uid)
-          .get(const GetOptions(source: Source.server));
+          .doc(user.uid);
 
-      if (userDoc.exists) {
-        await FirebaseAuthService.logout();
+      final userDoc = await userRef.get(
+        const GetOptions(source: Source.server),
+      );
+
+      if (!userDoc.exists) {
+        final result = await RegistrationService.registerPrimaryCaregiver(
+          fullName: name,
+          phoneE164: phone,
+          deviceId: deviceId,
+          activationCode: activationCode,
+        );
+
+        if (result['success'] != true ||
+            result['uid'] != user.uid ||
+            result['profileCompleted'] != false ||
+            result['nextStep'] != 'completePatientProfile') {
+          throw StateError('Unexpected registration response.');
+        }
+      }
+
+      final destination = await SessionService.restoreSession();
+
+      if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+        throw StateError('Authentication session changed.');
+      }
+
+      if (!mounted) return;
+
+      if (destination == SessionDestination.patientOnboarding) {
+        activationCodeController.clear();
+        passwordController.clear();
+        confirmPasswordController.clear();
+
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const PatientOnboardingScreen()),
+          (route) => false,
+        );
+
+        keepSession = true;
+        return;
+      }
+
+      if (destination == SessionDestination.home && userDoc.exists) {
+        await SessionService.logout();
 
         if (!mounted) return;
 
@@ -169,52 +208,16 @@ class _SignupScreenState extends State<SignupScreen> {
           ),
         );
 
-        Navigator.pushReplacement(
+        Navigator.pushAndRemoveUntil(
           context,
           MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (route) => false,
         );
 
         return;
       }
 
-      final result = await RegistrationService.registerPrimaryCaregiver(
-        fullName: name,
-        phoneE164: phone,
-        deviceId: deviceId,
-        activationCode: activationCode,
-      );
-
-      if (result['success'] != true ||
-          result['uid'] != user.uid ||
-          result['profileCompleted'] != false ||
-          result['nextStep'] != 'completePatientProfile') {
-        throw StateError('Unexpected registration response.');
-      }
-
-      activationCodeController.clear();
-      passwordController.clear();
-      confirmPasswordController.clear();
-
-      await FirebaseAuthService.logout();
-
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            getText(
-              'Device activated. Patient profile is pending.',
-              'تم تفعيل الجهاز. بيانات المريض غير مكتملة.',
-            ),
-          ),
-          backgroundColor: purple,
-        ),
-      );
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
-      );
+      throw StateError('Invalid registration state.');
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
 
@@ -253,7 +256,17 @@ class _SignupScreenState extends State<SignupScreen> {
       );
     } finally {
       try {
-        await FirebaseAuthService.logout();
+        if (!keepSession) {
+          await SessionService.logout();
+        }
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not clear the session. Please try again.'),
+            ),
+          );
+        }
       } finally {
         if (mounted) {
           setState(() => isLoading = false);

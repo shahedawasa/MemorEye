@@ -6,7 +6,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'caregiver_session.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
-import 'patient_info_screen.dart';
+import 'session_service.dart';
 import 'registration_service.dart';
 
 class PatientOnboardingScreen extends StatefulWidget {
@@ -198,70 +198,21 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
   }
 
   Future<void> _openHome(String uid) async {
-    final db = FirebaseFirestore.instance;
-    const server = GetOptions(source: Source.server);
-
-    final userDoc = await db.collection('users').doc(uid).get(server);
-
-    final userData = userDoc.data();
-
-    if (userData == null ||
-        userData['role'] != 'caregiver' ||
-        userData['isActive'] != true ||
-        userData['profileCompleted'] != true) {
-      throw StateError('Invalid caregiver profile.');
-    }
-
-    final patientId = userData['patientId'];
-
-    if (patientId is! String || patientId.trim().isEmpty) {
-      throw StateError('Patient is not linked.');
-    }
-
-    final patientRef = db.collection('patients').doc(patientId);
-
-    final assignmentDoc = await patientRef
-        .collection('caregiverAssignments')
-        .doc(uid)
-        .get(server);
-
-    final assignmentData = assignmentDoc.data();
-
-    if (assignmentData == null ||
-        assignmentData['isActive'] != true ||
-        assignmentData['caregiverId'] != uid ||
-        assignmentData['role'] != 'primary') {
-      throw StateError('Invalid caregiver assignment.');
-    }
-
-    final patientDoc = await patientRef.get(server);
-    final patientData = patientDoc.data();
-
-    if (patientData == null ||
-        patientData['isActive'] != true ||
-        patientData['primaryCaregiverUid'] != uid) {
-      throw StateError('Patient access is not authorized.');
-    }
-
-    final currentUser = FirebaseAuth.instance.currentUser;
-
-    if (currentUser == null || currentUser.uid != uid) {
+    if (FirebaseAuth.instance.currentUser?.uid != uid) {
       throw StateError('Authentication session changed.');
     }
 
+    final destination = await SessionService.restoreSession();
+
+    if (destination != SessionDestination.home ||
+        FirebaseAuth.instance.currentUser?.uid != uid ||
+        CaregiverSession.caregiverId != uid ||
+        CaregiverSession.caregiverRole != 'primary') {
+      SessionService.clearSession();
+      throw StateError('Patient access is not authorized.');
+    }
+
     if (!mounted) return;
-
-    CaregiverSession.clear();
-    PatientInfoDraft.clear();
-
-    CaregiverSession.caregiverId = uid;
-    CaregiverSession.caregiverName =
-        userData['fullName']?.toString() ?? 'Caregiver';
-    CaregiverSession.caregiverEmail =
-        userData['email']?.toString() ?? currentUser.email ?? '';
-    CaregiverSession.caregiverRole = 'primary';
-    CaregiverSession.patientId = patientId;
-    CaregiverSession.patientData = patientData;
 
     Navigator.pushAndRemoveUntil(
       context,
@@ -365,7 +316,6 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
         throw StateError('Profile completion not confirmed.');
       }
 
-      _showMessage('Patient profile completed successfully.', success: true);
       await _openHome(user.uid);
     } on FirebaseFunctionsException catch (e) {
       _showMessage('Registration failed: ${e.code}');
@@ -386,10 +336,7 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
     setState(() => isLoading = true);
 
     try {
-      await FirebaseAuth.instance.signOut();
-
-      CaregiverSession.clear();
-      PatientInfoDraft.clear();
+      await SessionService.logout();
 
       if (!mounted) return;
 
