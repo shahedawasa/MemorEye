@@ -2,7 +2,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'caregiver_session.dart';
-import 'patient_info_screen.dart';
 
 enum SessionDestination { welcome, patientOnboarding, home }
 
@@ -21,10 +20,8 @@ class SessionService {
     'voiceNotes',
     'sendEmergency',
   ];
-
   static void clearSession() {
     CaregiverSession.clear();
-    PatientInfoDraft.clear();
   }
 
   static Future<void> logout() async {

@@ -1,20 +1,16 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import 'address_picker_screen.dart';
 import 'caregiver_session.dart';
 
+import 'package:cloud_functions/cloud_functions.dart';
+
+import 'patient_service.dart';
+import 'session_service.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
-
-/// Temporary in-memory patient profile for UI development only.
-/// This is not saved to Firebase and will be cleared when the app restarts.
-class PatientInfoDraft {
-  static Map<String, dynamic> data = {};
-
-  static void clear() => data = {};
-}
 
 class PatientInfoScreen extends StatefulWidget {
   const PatientInfoScreen({super.key});
@@ -34,6 +30,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   static const red = Color(0xFFC85A65);
   static const green = Color(0xFF4A8A61);
   bool get isPrimary => CaregiverSession.caregiverRole == 'primary';
+  bool get canEdit => CaregiverSession.canEditPatientProfile && !_isSaving;
 
   final _formKey = GlobalKey<FormState>();
 
@@ -48,90 +45,114 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   String? selectedMaritalStatus;
   String? selectedAlzheimerStage;
   String? photoPath;
+  String? selectedPreferredLanguage;
+  bool _isSaving = false;
 
   String address = '';
   double? latitude;
   double? longitude;
 
-  static const genderOptions = ['Male', 'Female', 'Other'];
+  static const genderOptions = ['Male', 'Female'];
 
   static const maritalOptions = ['Single', 'Married', 'Widowed', 'Divorced'];
 
   static const stageOptions = ['Early stage', 'Middle stage', 'Late stage'];
 
+  static const languageOptions = ['Arabic', 'English'];
+
+  static const genderMapping = {'Male': 'male', 'Female': 'female'};
+
+  static const maritalMapping = {
+    'Single': 'single',
+    'Married': 'married',
+    'Widowed': 'widowed',
+    'Divorced': 'divorced',
+  };
+
+  static const stageMapping = {
+    'Early stage': 'mild',
+    'Middle stage': 'moderate',
+    'Late stage': 'severe',
+  };
+
+  static const languageMapping = {'Arabic': 'ar', 'English': 'en'};
+
   @override
   void initState() {
     super.initState();
 
-    final saved = PatientInfoDraft.data;
     final existingPatient = CaregiverSession.patientData ?? <String, dynamic>{};
 
     final emergencyContact = existingPatient['emergencyContact'] is Map
         ? Map<String, dynamic>.from(existingPatient['emergencyContact'] as Map)
         : <String, dynamic>{};
 
-    fullNameController.text =
-        (saved['fullName'] ?? existingPatient['fullName'] ?? '').toString();
+    fullNameController.text = (existingPatient['fullName'] ?? '').toString();
 
-    nationalityController.text =
-        (saved['nationality'] ?? existingPatient['nationality'] ?? '')
-            .toString();
+    nationalityController.text = (existingPatient['nationality'] ?? '')
+        .toString();
 
-    emergencyNameController.text =
-        (saved['emergencyContactName'] ?? emergencyContact['name'] ?? '')
-            .toString();
+    emergencyNameController.text = (emergencyContact['name'] ?? '').toString();
 
-    emergencyPhoneController.text =
-        (saved['emergencyContactPhone'] ?? emergencyContact['phone'] ?? '')
-            .toString();
+    emergencyPhoneController.text = (emergencyContact['phone'] ?? '')
+        .toString();
 
     emergencyRelationshipController.text =
-        (saved['emergencyContactRelationship'] ??
-                emergencyContact['relationship'] ??
-                '')
-            .toString();
+        (emergencyContact['relationship'] ?? '').toString();
 
-    final rawDate = saved['dateOfBirth'] ?? existingPatient['dateOfBirth'];
+    final rawDate = existingPatient['dateOfBirth'];
 
-    if (rawDate is DateTime) {
+    if (rawDate is Timestamp) {
+      selectedDate = rawDate.toDate().toUtc();
+    } else if (rawDate is DateTime) {
       selectedDate = rawDate;
-    } else if (rawDate is Timestamp) {
-      selectedDate = rawDate.toDate();
     } else if (rawDate is String) {
       selectedDate = DateTime.tryParse(rawDate);
     }
 
-    selectedGender = _validOption(
-      saved['gender'] ?? existingPatient['gender'],
-      genderOptions,
+    selectedGender = _optionFromBackend(
+      existingPatient['gender'],
+      genderMapping,
     );
 
-    selectedMaritalStatus = _validOption(
-      saved['maritalStatus'] ?? existingPatient['maritalStatus'],
-      maritalOptions,
+    selectedMaritalStatus = _optionFromBackend(
+      existingPatient['maritalStatus'],
+      maritalMapping,
     );
 
-    selectedAlzheimerStage = _validOption(
-      saved['alzheimerStage'] ?? existingPatient['alzheimerStage'],
-      stageOptions,
+    selectedAlzheimerStage = _optionFromBackend(
+      existingPatient['alzheimerStage'],
+      stageMapping,
     );
 
-    photoPath = saved['photoPath'] as String?;
+    selectedPreferredLanguage = _optionFromBackend(
+      existingPatient['preferredLanguage'],
+      languageMapping,
+    );
 
-    address = (saved['address'] ?? existingPatient['address'] ?? '').toString();
+    address = (existingPatient['address'] ?? '').toString();
 
-    final rawLatitude = saved['latitude'] ?? existingPatient['latitude'];
-
-    final rawLongitude = saved['longitude'] ?? existingPatient['longitude'];
+    final rawLatitude = existingPatient['latitude'];
+    final rawLongitude = existingPatient['longitude'];
 
     latitude = rawLatitude is num ? rawLatitude.toDouble() : null;
 
     longitude = rawLongitude is num ? rawLongitude.toDouble() : null;
   }
 
-  String? _validOption(dynamic value, List<String> options) {
-    final text = value?.toString();
-    return options.contains(text) ? text : null;
+  String? _optionFromBackend(dynamic value, Map<String, String> mapping) {
+    if (value is! String) return null;
+
+    final normalizedValue = value.trim().toLowerCase();
+
+    for (final entry in mapping.entries) {
+      if (entry.value.toLowerCase() == normalizedValue ||
+          entry.key.toLowerCase() == normalizedValue) {
+        return entry.key;
+      }
+    }
+
+    return null;
   }
 
   @override
@@ -173,7 +194,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
 
   // Select date of birth.
   Future<void> pickDate() async {
-    if (!isPrimary) return;
+    if (!canEdit) return;
     final now = DateTime.now();
 
     final date = await showDatePicker(
@@ -196,40 +217,22 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
       },
     );
 
-    if (date != null) {
+    if (date != null && mounted && canEdit) {
       setState(() {
         selectedDate = date;
       });
     }
   }
 
-  // Select patient photo from gallery.
   Future<void> pickPhoto() async {
-    if (!isPrimary) return;
-    try {
-      final picker = ImagePicker();
+    if (!canEdit) return;
 
-      final image = await picker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 80,
-        maxWidth: 1000,
-      );
-
-      if (image != null && mounted) {
-        setState(() {
-          photoPath = image.path;
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-
-      _message('Unable to select photo. Please try again.', isError: true);
-    }
+    _message('Photo upload is not available yet.', isError: true);
   }
 
   // Open the actual OpenStreetMap screen.
   Future<void> openAddressPicker() async {
-    if (!isPrimary) return;
+    if (!canEdit) return;
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(builder: (_) => const AddressPickerScreen()),
@@ -246,52 +249,108 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
     });
   }
 
-  // Save patient information temporarily in local memory.
-  void saveInfo() {
-    if (!isPrimary) return;
-    if (selectedDate == null) {
-      _message('Please select the patient date of birth.', isError: true);
-      return;
-    }
-
-    if (address.isEmpty) {
-      _message(
-        'Please select the patient address from the map.',
-        isError: true,
-      );
+  Future<void> saveInfo() async {
+    if (!CaregiverSession.canEditPatientProfile || _isSaving) {
       return;
     }
 
     if (!_formKey.currentState!.validate()) return;
 
-    if (selectedGender == null ||
-        selectedMaritalStatus == null ||
-        selectedAlzheimerStage == null) {
+    if (selectedDate == null) {
+      _message('Please select the patient date of birth.', isError: true);
+      return;
+    }
+
+    if (address.trim().isEmpty) {
+      _message('Please select the patient address.', isError: true);
+      return;
+    }
+
+    final gender = genderMapping[selectedGender];
+    final maritalStatus = maritalMapping[selectedMaritalStatus];
+    final stage = stageMapping[selectedAlzheimerStage];
+    final language = languageMapping[selectedPreferredLanguage];
+
+    if (gender == null || stage == null || language == null) {
       _message('Please complete all required selection fields.', isError: true);
       return;
     }
 
-    PatientInfoDraft.data = {
-      'fullName': fullNameController.text.trim(),
-      'dateOfBirth': selectedDate,
-      'age': age,
-      'gender': selectedGender,
-      'nationality': nationalityController.text.trim(),
-      'maritalStatus': selectedMaritalStatus,
-      'alzheimerStage': selectedAlzheimerStage,
-      'emergencyContactName': emergencyNameController.text.trim(),
-      'emergencyContactPhone': emergencyPhoneController.text.trim(),
-      'emergencyContactRelationship': emergencyRelationshipController.text
-          .trim(),
-      'address': address,
-      'latitude': latitude,
-      'longitude': longitude,
-      'photoPath': photoPath,
-    };
+    final phone = emergencyPhoneController.text.trim();
 
-    // Temporary local draft only.
-    // No Firestore write at this stage.
-    _message('Patient information saved temporarily on this device.');
+    if (!RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(phone)) {
+      _message('Enter a valid international phone number.', isError: true);
+      return;
+    }
+
+    final patientId = CaregiverSession.patientId;
+    final caregiverId = CaregiverSession.caregiverId;
+
+    if (patientId == null || caregiverId == null) {
+      _message('Invalid session.', isError: true);
+      return;
+    }
+
+    setState(() => _isSaving = true);
+
+    bool updateConfirmed = false;
+
+    try {
+      final result = await PatientService.updatePatientProfile(
+        fullName: fullNameController.text,
+        dateOfBirth: formattedDate,
+        gender: gender,
+        nationality: nationalityController.text,
+        maritalStatus: maritalStatus,
+        address: address,
+        alzheimerStage: stage,
+        preferredLanguage: language,
+        emergencyContactName: emergencyNameController.text,
+        emergencyContactPhone: phone,
+        emergencyContactRelationship: emergencyRelationshipController.text,
+      );
+
+      if (result['success'] != true || result['patientId'] != patientId) {
+        throw Exception('invalid-update-response');
+      }
+
+      updateConfirmed = true;
+
+      final destination = await SessionService.restoreSession();
+
+      if (destination != SessionDestination.home ||
+          CaregiverSession.caregiverId != caregiverId ||
+          CaregiverSession.patientId != patientId ||
+          !CaregiverSession.isPrimaryCaregiver) {
+        throw Exception('session-refresh-failed');
+      }
+
+      if (!mounted) return;
+
+      _message('Patient information updated successfully.');
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+
+      _message(
+        e.code == 'permission-denied'
+            ? 'You do not have permission to edit patient information.'
+            : 'Unable to confirm the update. Please verify and try again.',
+        isError: true,
+      );
+    } catch (_) {
+      if (!mounted) return;
+
+      _message(
+        updateConfirmed
+            ? 'Information saved, but session refresh failed. Please log in again.'
+            : 'Unable to confirm the update. Please verify and try again.',
+        isError: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
   }
 
   void _message(String message, {bool isError = false}) {
@@ -306,214 +365,263 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: background,
+    return PopScope(
+      canPop: !_isSaving,
+      child: Scaffold(
+        backgroundColor: background,
 
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: darkPurple,
-        elevation: 0,
-        title: const Text(
-          'Patient Info',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          foregroundColor: darkPurple,
+          elevation: 0,
+          title: const Text(
+            'Patient Info',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+          ),
         ),
-      ),
 
-      body: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
+        body: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
 
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Patient Photo
-              _sectionTitle('Patient Photo', optional: true),
-              const SizedBox(height: 12),
-              _photoSection(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Patient Photo
+                _sectionTitle('Patient Photo', optional: true),
+                const SizedBox(height: 12),
+                _photoSection(),
 
-              const SizedBox(height: 22),
+                const SizedBox(height: 22),
 
-              // Full Name
-              _sectionTitle('Full Name'),
-              const SizedBox(height: 9),
+                // Full Name
+                _sectionTitle('Full Name'),
+                const SizedBox(height: 9),
 
-              _textField(
-                readOnly: !isPrimary,
-                controller: fullNameController,
-                hint: 'Enter patient full name',
-                icon: Icons.person_outline,
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter the patient name.';
-                  }
-                  return null;
-                },
-              ),
+                _textField(
+                  readOnly: !canEdit,
+                  controller: fullNameController,
+                  hint: 'Enter patient full name',
+                  icon: Icons.person_outline,
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Please enter the patient name.';
+                    }
+                    return null;
+                  },
+                ),
 
-              const SizedBox(height: 18),
+                const SizedBox(height: 18),
 
-              // Date of Birth
-              _sectionTitle('Date of Birth'),
-              const SizedBox(height: 9),
-              _dateField(),
+                // Date of Birth
+                _sectionTitle('Date of Birth'),
+                const SizedBox(height: 9),
+                _dateField(),
 
-              const SizedBox(height: 15),
+                const SizedBox(height: 15),
 
-              // Age
-              _sectionTitle('Age'),
-              const SizedBox(height: 9),
-              _ageField(),
+                // Age
+                _sectionTitle('Age'),
+                const SizedBox(height: 9),
+                _ageField(),
 
-              const SizedBox(height: 18),
+                const SizedBox(height: 18),
 
-              // Gender
-              _sectionTitle('Gender'),
-              const SizedBox(height: 9),
+                // Gender
+                _sectionTitle('Gender'),
+                const SizedBox(height: 9),
 
-              _dropdown(
-                value: selectedGender,
-                hint: 'Select gender',
-                icon: Icons.wc_outlined,
-                options: genderOptions,
-                onChanged: (value) {
-                  setState(() {
-                    selectedGender = value;
-                  });
-                },
-              ),
+                _dropdown(
+                  value: selectedGender,
+                  hint: 'Select gender',
+                  icon: Icons.wc_outlined,
+                  options: genderOptions,
+                  onChanged: (value) {
+                    setState(() {
+                      selectedGender = value;
+                    });
+                  },
+                ),
 
-              const SizedBox(height: 18),
+                const SizedBox(height: 18),
 
-              // Nationality
-              _sectionTitle('Nationality'),
-              const SizedBox(height: 9),
+                // Nationality
+                _sectionTitle('Nationality'),
+                const SizedBox(height: 9),
 
-              _textField(
-                readOnly: !isPrimary,
-                controller: nationalityController,
-                hint: 'Enter nationality',
-                icon: Icons.flag_outlined,
-              ),
+                _textField(
+                  readOnly: !canEdit,
+                  controller: nationalityController,
+                  hint: 'Enter nationality',
+                  icon: Icons.flag_outlined,
+                ),
 
-              const SizedBox(height: 18),
+                const SizedBox(height: 18),
 
-              // Marital Status
-              _sectionTitle('Marital Status'),
-              const SizedBox(height: 9),
+                // Marital Status
+                _sectionTitle('Marital Status'),
+                const SizedBox(height: 9),
 
-              _dropdown(
-                value: selectedMaritalStatus,
-                hint: 'Select marital status',
-                icon: Icons.people_outline,
-                options: maritalOptions,
-                onChanged: (value) {
-                  setState(() {
-                    selectedMaritalStatus = value;
-                  });
-                },
-              ),
+                _dropdown(
+                  value: selectedMaritalStatus,
+                  hint: 'Select marital status',
+                  icon: Icons.people_outline,
+                  options: maritalOptions,
+                  onChanged: (value) {
+                    setState(() {
+                      selectedMaritalStatus = value;
+                    });
+                  },
+                ),
 
-              const SizedBox(height: 18),
+                const SizedBox(height: 18),
 
-              // Alzheimer Stage
-              _sectionTitle('Alzheimer Stage'),
-              const SizedBox(height: 9),
+                // Alzheimer Stage
+                _sectionTitle('Alzheimer Stage'),
+                const SizedBox(height: 9),
 
-              _dropdown(
-                value: selectedAlzheimerStage,
-                hint: 'Select Alzheimer stage',
-                icon: Icons.health_and_safety_outlined,
-                options: stageOptions,
-                onChanged: (value) {
-                  setState(() {
-                    selectedAlzheimerStage = value;
-                  });
-                },
-              ),
+                _dropdown(
+                  value: selectedAlzheimerStage,
+                  hint: 'Select Alzheimer stage',
+                  icon: Icons.health_and_safety_outlined,
+                  options: stageOptions,
+                  onChanged: (value) {
+                    setState(() {
+                      selectedAlzheimerStage = value;
+                    });
+                  },
+                ),
 
-              const SizedBox(height: 24),
+                const SizedBox(height: 24),
+                // Preferred Language
+                _sectionTitle('Preferred Language'),
+                const SizedBox(height: 9),
 
-              // Emergency Contact
-              _sectionTitle('Emergency Contact'),
-              const SizedBox(height: 9),
+                _dropdown(
+                  value: selectedPreferredLanguage,
+                  hint: 'Select preferred language',
+                  icon: Icons.language_outlined,
+                  options: languageOptions,
+                  onChanged: (value) {
+                    setState(() {
+                      selectedPreferredLanguage = value;
+                    });
+                  },
+                ),
 
-              _textField(
-                readOnly: !isPrimary,
-                controller: emergencyNameController,
-                hint: 'Contact full name',
-                icon: Icons.person_outline,
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter the emergency contact name.';
-                  }
-                  return null;
-                },
-              ),
+                const SizedBox(height: 24),
+                // Emergency Contact
+                _sectionTitle('Emergency Contact'),
+                const SizedBox(height: 9),
 
-              const SizedBox(height: 12),
+                _textField(
+                  readOnly: !canEdit,
+                  controller: emergencyNameController,
+                  hint: 'Contact full name',
+                  icon: Icons.person_outline,
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Please enter the emergency contact name.';
+                    }
+                    return null;
+                  },
+                ),
 
-              _textField(
-                readOnly: !isPrimary,
-                controller: emergencyPhoneController,
-                hint: 'Contact phone number',
-                icon: Icons.phone_outlined,
-                keyboardType: TextInputType.phone,
-                validator: (value) {
-                  final digits = (value ?? '').replaceAll(
-                    RegExp(r'[^0-9]'),
-                    '',
-                  );
+                const SizedBox(height: 12),
 
-                  if (digits.length < 7 || digits.length > 15) {
-                    return 'Enter a valid phone number (7–15 digits).';
-                  }
+                _textField(
+                  readOnly: !isPrimary,
+                  controller: emergencyPhoneController,
+                  hint: 'Contact phone number',
+                  icon: Icons.phone_outlined,
+                  keyboardType: TextInputType.phone,
+                  validator: (value) {
+                    final phone = (value ?? '').trim();
 
-                  return null;
-                },
-              ),
+                    if (!RegExp(r'^\+[1-9]\d{6,14}$').hasMatch(phone)) {
+                      return 'Enter a valid international phone number.';
+                    }
 
-              const SizedBox(height: 12),
+                    return null;
+                  },
+                ),
 
-              _textField(
-                readOnly: !isPrimary,
-                controller: emergencyRelationshipController,
-                hint: 'Relationship to patient (e.g. Daughter)',
-                icon: Icons.family_restroom_outlined,
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter the relationship.';
-                  }
-                  return null;
-                },
-              ),
+                const SizedBox(height: 12),
 
-              const SizedBox(height: 22),
+                _textField(
+                  readOnly: !canEdit,
+                  controller: emergencyRelationshipController,
+                  hint: 'Relationship to patient (e.g. Daughter)',
+                  icon: Icons.family_restroom_outlined,
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Please enter the relationship.';
+                    }
+                    return null;
+                  },
+                ),
 
-              // Patient Address
-              _sectionTitle('Patient Home Address'),
-              const SizedBox(height: 9),
-              _addressField(),
+                const SizedBox(height: 22),
 
-              const SizedBox(height: 28),
+                // Patient Address
+                _sectionTitle('Patient Home Address'),
+                const SizedBox(height: 9),
+                _addressField(),
 
-              // Save Button - Primary Caregiver only
-              if (isPrimary) ...[
+                const SizedBox(height: 28),
+
+                // Save Button - Primary Caregiver only
+                if (isPrimary) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 53,
+                    child: ElevatedButton(
+                      onPressed: _isSaving ? null : saveInfo,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: purple,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      child: _isSaving
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'Save Patient Info',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 11),
+                ],
+
+                // Cancel Button - Available for both roles
                 SizedBox(
                   width: double.infinity,
-                  height: 53,
-                  child: ElevatedButton(
-                    onPressed: saveInfo,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: purple,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
+                  height: 50,
+                  child: OutlinedButton(
+                    onPressed: _isSaving ? null : cancelChanges,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: purple,
+                      side: const BorderSide(color: border, width: 1.3),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
                     child: const Text(
-                      'Save Patient Info',
+                      'Cancel',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
@@ -521,29 +629,8 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 11),
               ],
-
-              // Cancel Button - Available for both roles
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: OutlinedButton(
-                  onPressed: cancelChanges,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: purple,
-                    side: const BorderSide(color: border, width: 1.3),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                  child: const Text(
-                    'Cancel',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -619,7 +706,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
                 const SizedBox(height: 5),
 
                 const Text(
-                  'Choose a photo from your device',
+                  'Photo upload will be available after storage integration.',
                   style: TextStyle(color: muted, fontSize: 10),
                 ),
 
@@ -675,7 +762,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   // Date of birth field
   Widget _dateField() {
     return InkWell(
-      onTap: isPrimary ? pickDate : null,
+      onTap: canEdit ? pickDate : null,
       borderRadius: BorderRadius.circular(14),
 
       child: Container(
@@ -762,14 +849,14 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
         return DropdownMenuItem(value: option, child: Text(option));
       }).toList(),
 
-      onChanged: isPrimary ? onChanged : null,
+      onChanged: canEdit ? onChanged : null,
     );
   }
 
   // Address field connected to OpenStreetMap
   Widget _addressField() {
     return InkWell(
-      onTap: isPrimary ? openAddressPicker : null,
+      onTap: canEdit ? openAddressPicker : null,
       borderRadius: BorderRadius.circular(14),
 
       child: Container(
