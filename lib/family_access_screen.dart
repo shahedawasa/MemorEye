@@ -4,6 +4,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import 'caregiver_session.dart';
 import 'language_service.dart';
+import 'family_invitation_screen.dart';
 
 class FamilyAccessScreen extends StatefulWidget {
   const FamilyAccessScreen({super.key});
@@ -766,6 +767,33 @@ class _FamilyAccessScreenState extends State<FamilyAccessScreen> {
             children: [
               _primaryCard(),
               const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: ElevatedButton.icon(
+                  onPressed: _isSaving
+                      ? null
+                      : () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const FamilyInvitationScreen(),
+                            ),
+                          );
+                        },
+                  icon: const Icon(Icons.person_add_outlined),
+                  label: Text(t('Invite Family Member', 'دعوة فرد من العائلة')),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: purple,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
 
               StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: _familyStream,

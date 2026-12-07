@@ -10,6 +10,8 @@ import 'firebase_auth_service.dart';
 import 'registration_service.dart';
 import 'session_service.dart';
 import 'patient_onboarding_screen.dart';
+import 'home_screen.dart';
+import 'caregiver_session.dart';
 
 import 'package:intl_phone_field/intl_phone_field.dart';
 
@@ -44,6 +46,7 @@ class _SignupScreenState extends State<SignupScreen> {
   final confirmPasswordController = TextEditingController();
   final deviceIdController = TextEditingController();
   final activationCodeController = TextEditingController();
+  final invitationCodeController = TextEditingController();
 
   String getText(String english, String arabic) {
     return isArabic ? arabic : english;
@@ -59,25 +62,28 @@ class _SignupScreenState extends State<SignupScreen> {
     final confirmPassword = confirmPasswordController.text;
     final deviceId = deviceIdController.text.trim();
     final activationCode = activationCodeController.text.trim();
+    final invitationCode = invitationCodeController.text.trim();
+    final registeringAsPrimary = isPrimary;
 
     String? errorMessage;
 
-    if (!isPrimary) {
-      errorMessage = getText(
-        'Family registration is not available yet.',
-        'تسجيل أفراد العائلة غير متاح حالياً.',
-      );
-    } else if (name.isEmpty ||
+    if (name.isEmpty ||
         email.isEmpty ||
         password.isEmpty ||
         confirmPassword.isEmpty ||
-        deviceId.isEmpty ||
-        activationCode.isEmpty) {
+        (registeringAsPrimary &&
+            (deviceId.isEmpty || activationCode.isEmpty)) ||
+        (!registeringAsPrimary && invitationCode.isEmpty)) {
       errorMessage = getText(
         'Please fill in all fields.',
         'يرجى تعبئة جميع الحقول.',
       );
-    } else if (!RegExp(r'^[^@]+@[^@]+\.[^@]+$').hasMatch(email)) {
+    } else if (name.length > 150) {
+      errorMessage = getText(
+        'Full name is too long.',
+        'الاسم الكامل طويل جداً.',
+      );
+    } else if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
       errorMessage = getText(
         'Please enter a valid email address.',
         'يرجى إدخال بريد إلكتروني صحيح.',
@@ -99,12 +105,20 @@ class _SignupScreenState extends State<SignupScreen> {
         'Passwords do not match.',
         'كلمتا المرور غير متطابقتين.',
       );
-    } else if (!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(deviceId)) {
+    } else if (registeringAsPrimary &&
+        !RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(deviceId)) {
       errorMessage = getText('Invalid Device ID.', 'معرّف الجهاز غير صالح.');
-    } else if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(activationCode)) {
+    } else if (registeringAsPrimary &&
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(activationCode)) {
       errorMessage = getText(
         'Invalid activation code format.',
         'صيغة رمز التفعيل غير صحيحة.',
+      );
+    } else if (!registeringAsPrimary &&
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(invitationCode)) {
+      errorMessage = getText(
+        'Invalid invitation code format.',
+        'صيغة كود الدعوة غير صحيحة.',
       );
     }
 
@@ -154,18 +168,43 @@ class _SignupScreenState extends State<SignupScreen> {
       );
 
       if (!userDoc.exists) {
-        final result = await RegistrationService.registerPrimaryCaregiver(
-          fullName: name,
-          phoneE164: phone,
-          deviceId: deviceId,
-          activationCode: activationCode,
-        );
+        if (registeringAsPrimary) {
+          final result = await RegistrationService.registerPrimaryCaregiver(
+            fullName: name,
+            phoneE164: phone,
+            deviceId: deviceId,
+            activationCode: activationCode,
+          );
 
-        if (result['success'] != true ||
-            result['uid'] != user.uid ||
-            result['profileCompleted'] != false ||
-            result['nextStep'] != 'completePatientProfile') {
-          throw StateError('Unexpected registration response.');
+          if (result['success'] != true ||
+              result['uid'] != user.uid ||
+              result['profileCompleted'] != false ||
+              result['nextStep'] != 'completePatientProfile') {
+            throw StateError('Unexpected caregiver registration response.');
+          }
+        } else {
+          final result = await RegistrationService.registerFamilyMember(
+            fullName: name,
+            phoneE164: phone,
+            invitationCode: invitationCode,
+          );
+
+          if (result['success'] != true ||
+              result['uid'] != user.uid ||
+              result['role'] != 'family' ||
+              result['patientId'] is! String ||
+              (result['patientId'] as String).isEmpty ||
+              result['nextStep'] != 'home') {
+            throw StateError('Unexpected family registration response.');
+          }
+        }
+      } else {
+        final existingRole = userDoc.data()?['role'];
+
+        final expectedRole = registeringAsPrimary ? 'caregiver' : 'family';
+
+        if (existingRole != expectedRole) {
+          throw StateError('Account role mismatch.');
         }
       }
 
@@ -177,7 +216,8 @@ class _SignupScreenState extends State<SignupScreen> {
 
       if (!mounted) return;
 
-      if (destination == SessionDestination.patientOnboarding) {
+      if (registeringAsPrimary &&
+          destination == SessionDestination.patientOnboarding) {
         activationCodeController.clear();
         passwordController.clear();
         confirmPasswordController.clear();
@@ -192,6 +232,24 @@ class _SignupScreenState extends State<SignupScreen> {
         return;
       }
 
+      if (!registeringAsPrimary &&
+          !userDoc.exists &&
+          destination == SessionDestination.home &&
+          CaregiverSession.isFamilyMember &&
+          CaregiverSession.caregiverId == user.uid) {
+        invitationCodeController.clear();
+        passwordController.clear();
+        confirmPasswordController.clear();
+
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const HomeScreen()),
+          (route) => false,
+        );
+
+        keepSession = true;
+        return;
+      }
       if (destination == SessionDestination.home && userDoc.exists) {
         await SessionService.logout();
 
@@ -283,329 +341,356 @@ class _SignupScreenState extends State<SignupScreen> {
     confirmPasswordController.dispose();
     deviceIdController.dispose();
     activationCodeController.dispose();
+    invitationCodeController.dispose();
     phoneController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(25, 25, 25, 35),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Back button and language selector
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [_backButton(), _languageSelector()],
-              ),
-
-              const SizedBox(height: 35),
-
-              // Logo
-              Center(
-                child: Image.asset(
-                  'assets/images/memoreye_logo.png',
-                  width: 115,
-                  height: 115,
-                  fit: BoxFit.contain,
+    return PopScope(
+      canPop: !isLoading,
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(25, 25, 25, 35),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Back button and language selector
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [_backButton(), _languageSelector()],
                 ),
-              ),
 
-              const SizedBox(height: 20),
+                const SizedBox(height: 35),
 
-              Text(
-                getText('Create your account', 'أنشئ حسابك'),
-                style: const TextStyle(
-                  fontSize: 29,
-                  fontWeight: FontWeight.w800,
-                  color: darkPurple,
-                ),
-              ),
-
-              const SizedBox(height: 12),
-
-              Text(
-                getText(
-                  'Set up your caregiver space in a few seconds.',
-                  'جهّز مساحة الرعاية الخاصة بك خلال ثوانٍ.',
-                ),
-                style: const TextStyle(fontSize: 16, color: subtitle),
-              ),
-
-              const SizedBox(height: 42),
-
-              Text(
-                getText('I am signing up as', 'أنا أسجل بصفتي'),
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: darkPurple,
-                ),
-              ),
-
-              const SizedBox(height: 12),
-
-              // Account type selector
-              Row(
-                children: [
-                  Expanded(
-                    child: _roleButton(
-                      title: getText(
-                        'Primary Caregiver',
-                        'مقدم الرعاية الأساسي',
-                      ),
-                      icon: Icons.shield_outlined,
-                      selected: isPrimary,
-                      onTap: () {
-                        setState(() => isPrimary = true);
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _roleButton(
-                      title: getText('Family member', 'فرد من العائلة'),
-                      icon: Icons.people_outline,
-                      selected: !isPrimary,
-                      onTap: () {
-                        setState(() => isPrimary = false);
-                      },
-                    ),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 18),
-              const SizedBox(height: 28),
-
-              // Full name
-              _fieldLabel(getText('Full name', 'الاسم الكامل')),
-              _inputField(
-                controller: nameController,
-                hint: getText('Full name', 'الاسم الكامل'),
-                icon: Icons.person_outline,
-              ),
-
-              const SizedBox(height: 22),
-
-              // Email
-              _fieldLabel(getText('Email address', 'البريد الإلكتروني')),
-              _inputField(
-                controller: emailController,
-                hint: getText('Email address', 'البريد الإلكتروني'),
-                icon: Icons.mail_outline,
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 18),
-
-              _fieldLabel(getText('Phone Number', 'رقم الهاتف')),
-
-              Form(
-                key: phoneFieldKey,
-                child: IntlPhoneField(
-                  controller: phoneController,
-                  initialCountryCode: 'JO',
-                  languageCode: getText('en', 'ar'),
-                  decoration: InputDecoration(
-                    hintText: getText('Phone number', 'رقم الهاتف'),
-                    counterText: '',
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 18,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(15),
-                      borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(15),
-                      borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(15),
-                      borderSide: BorderSide(color: purple, width: 1.5),
-                    ),
-                  ),
-                  onChanged: (phone) {
-                    selectedDialCode = phone.countryCode;
-                    completePhoneNumber = phone.completeNumber;
-                  },
-                  onCountryChanged: (country) {
-                    selectedDialCode = '+${country.dialCode}';
-                    completePhoneNumber =
-                        '$selectedDialCode${phoneController.text.trim()}';
-                  },
-                ),
-              ),
-
-              const SizedBox(height: 22),
-
-              // Password
-              _fieldLabel(getText('Password', 'كلمة المرور')),
-              _inputField(
-                controller: passwordController,
-                hint: getText('Password', 'كلمة المرور'),
-                icon: Icons.lock_outline,
-                obscureText: !showPassword,
-                suffixIcon: IconButton(
-                  onPressed: () {
-                    setState(() => showPassword = !showPassword);
-                  },
-                  icon: Icon(
-                    showPassword
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                    color: subtitle,
+                // Logo
+                Center(
+                  child: Image.asset(
+                    'assets/images/memoreye_logo.png',
+                    width: 115,
+                    height: 115,
+                    fit: BoxFit.contain,
                   ),
                 ),
-              ),
 
-              const SizedBox(height: 22),
+                const SizedBox(height: 20),
 
-              // Confirm password
-              _fieldLabel(getText('Confirm password', 'تأكيد كلمة المرور')),
-              _inputField(
-                controller: confirmPasswordController,
-                hint: getText('Confirm password', 'تأكيد كلمة المرور'),
-                icon: Icons.lock_outline,
-                obscureText: !showConfirmPassword,
-                suffixIcon: IconButton(
-                  onPressed: () {
-                    setState(() {
-                      showConfirmPassword = !showConfirmPassword;
-                    });
-                  },
-                  icon: Icon(
-                    showConfirmPassword
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                    color: subtitle,
+                Text(
+                  getText('Create your account', 'أنشئ حسابك'),
+                  style: const TextStyle(
+                    fontSize: 29,
+                    fontWeight: FontWeight.w800,
+                    color: darkPurple,
                   ),
                 ),
-              ),
 
-              // Device ID - Required for both account types
-              const SizedBox(height: 22),
-
-              _fieldLabel(getText('Enter Device ID', 'أدخل Device ID')),
-
-              _inputField(
-                controller: deviceIdController,
-                hint: getText('Enter Device ID', 'أدخل Device ID'),
-                icon: Icons.memory_outlined,
-                errorText: showDeviceIdError
-                    ? getText('Device ID is required', 'معرّف الجهاز مطلوب')
-                    : null,
-              ),
-              if (isPrimary) ...[
-                const SizedBox(height: 22),
-
-                _fieldLabel(getText('Activation Code', 'رمز التفعيل')),
-
-                _inputField(
-                  controller: activationCodeController,
-                  hint: getText('Enter Activation Code', 'أدخل رمز التفعيل'),
-                  icon: Icons.vpn_key_outlined,
-                  obscureText: true,
-                ),
-
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
 
                 Text(
                   getText(
-                    'Use the activation code provided with your device.',
-                    'استخدم رمز التفعيل المرفق مع جهازك.',
+                    'Set up your caregiver space in a few seconds.',
+                    'جهّز مساحة الرعاية الخاصة بك خلال ثوانٍ.',
                   ),
-                  style: const TextStyle(fontSize: 12, color: subtitle),
+                  style: const TextStyle(fontSize: 16, color: subtitle),
                 ),
-              ],
 
-              const SizedBox(height: 28),
+                const SizedBox(height: 42),
 
-              // Create account button
-
-              // Create account button
-              SizedBox(
-                width: double.infinity,
-                height: 54,
-                child: ElevatedButton(
-                  onPressed: isLoading ? null : createAccount,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: purple,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(15),
-                    ),
+                Text(
+                  getText('I am signing up as', 'أنا أسجل بصفتي'),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: darkPurple,
                   ),
-                  child: isLoading
-                      ? const SizedBox(
-                          width: 23,
-                          height: 23,
-                          child: CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 2.5,
-                          ),
-                        )
-                      : Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.arrow_forward, size: 19),
-                            const SizedBox(width: 12),
-                            Text(
-                              getText('Create account', 'إنشاء الحساب'),
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
                 ),
-              ),
 
-              const SizedBox(height: 22),
+                const SizedBox(height: 12),
 
-              // Login link
-              Center(
-                child: Wrap(
-                  alignment: WrapAlignment.center,
+                // Account type selector
+                Row(
                   children: [
-                    Text(
-                      getText(
-                        'Already have an account? ',
-                        'لديك حساب بالفعل؟ ',
-                      ),
-                      style: const TextStyle(color: subtitle, fontSize: 13),
-                    ),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.pushReplacement(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const LoginScreen(),
-                          ),
-                        );
-                      },
-                      child: Text(
-                        getText('Log in', 'تسجيل الدخول'),
-                        style: const TextStyle(
-                          color: purple,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
+                    Expanded(
+                      child: _roleButton(
+                        title: getText(
+                          'Primary Caregiver',
+                          'مقدم الرعاية الأساسي',
                         ),
+                        icon: Icons.shield_outlined,
+                        selected: isPrimary,
+                        onTap: () {
+                          setState(() => isPrimary = true);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _roleButton(
+                        title: getText('Family member', 'فرد من العائلة'),
+                        icon: Icons.people_outline,
+                        selected: !isPrimary,
+                        onTap: () {
+                          setState(() => isPrimary = false);
+                        },
                       ),
                     ),
                   ],
                 ),
-              ),
 
-              const SizedBox(height: 25),
-            ],
+                const SizedBox(height: 18),
+                const SizedBox(height: 28),
+
+                // Full name
+                _fieldLabel(getText('Full name', 'الاسم الكامل')),
+                _inputField(
+                  controller: nameController,
+                  hint: getText('Full name', 'الاسم الكامل'),
+                  icon: Icons.person_outline,
+                ),
+
+                const SizedBox(height: 22),
+
+                // Email
+                _fieldLabel(getText('Email address', 'البريد الإلكتروني')),
+                _inputField(
+                  controller: emailController,
+                  hint: getText('Email address', 'البريد الإلكتروني'),
+                  icon: Icons.mail_outline,
+                  keyboardType: TextInputType.emailAddress,
+                ),
+                const SizedBox(height: 18),
+
+                _fieldLabel(getText('Phone Number', 'رقم الهاتف')),
+
+                Form(
+                  key: phoneFieldKey,
+                  child: IntlPhoneField(
+                    enabled: !isLoading,
+                    controller: phoneController,
+                    initialCountryCode: 'JO',
+                    languageCode: getText('en', 'ar'),
+                    decoration: InputDecoration(
+                      hintText: getText('Phone number', 'رقم الهاتف'),
+                      counterText: '',
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 18,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(15),
+                        borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(15),
+                        borderSide: const BorderSide(color: Color(0xFFE5DDF0)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(15),
+                        borderSide: BorderSide(color: purple, width: 1.5),
+                      ),
+                    ),
+                    onChanged: (phone) {
+                      selectedDialCode = phone.countryCode;
+                      completePhoneNumber = phone.completeNumber;
+                    },
+                    onCountryChanged: (country) {
+                      selectedDialCode = '+${country.dialCode}';
+                      completePhoneNumber =
+                          '$selectedDialCode${phoneController.text.trim()}';
+                    },
+                  ),
+                ),
+
+                const SizedBox(height: 22),
+
+                // Password
+                _fieldLabel(getText('Password', 'كلمة المرور')),
+                _inputField(
+                  controller: passwordController,
+                  hint: getText('Password', 'كلمة المرور'),
+                  icon: Icons.lock_outline,
+                  obscureText: !showPassword,
+                  suffixIcon: IconButton(
+                    onPressed: () {
+                      setState(() => showPassword = !showPassword);
+                    },
+                    icon: Icon(
+                      showPassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      color: subtitle,
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 22),
+
+                // Confirm password
+                _fieldLabel(getText('Confirm password', 'تأكيد كلمة المرور')),
+                _inputField(
+                  controller: confirmPasswordController,
+                  hint: getText('Confirm password', 'تأكيد كلمة المرور'),
+                  icon: Icons.lock_outline,
+                  obscureText: !showConfirmPassword,
+                  suffixIcon: IconButton(
+                    onPressed: () {
+                      setState(() {
+                        showConfirmPassword = !showConfirmPassword;
+                      });
+                    },
+                    icon: Icon(
+                      showConfirmPassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      color: subtitle,
+                    ),
+                  ),
+                ),
+
+                // Registration credentials based on account type
+                if (isPrimary) ...[
+                  const SizedBox(height: 22),
+
+                  _fieldLabel(getText('Enter Device ID', 'أدخل Device ID')),
+
+                  _inputField(
+                    controller: deviceIdController,
+                    hint: getText('Enter Device ID', 'أدخل Device ID'),
+                    icon: Icons.memory_outlined,
+                    errorText: showDeviceIdError
+                        ? getText('Device ID is required', 'معرّف الجهاز مطلوب')
+                        : null,
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  _fieldLabel(getText('Activation Code', 'رمز التفعيل')),
+
+                  _inputField(
+                    controller: activationCodeController,
+                    hint: getText('Enter Activation Code', 'أدخل رمز التفعيل'),
+                    icon: Icons.vpn_key_outlined,
+                    obscureText: true,
+                  ),
+
+                  const SizedBox(height: 8),
+
+                  Text(
+                    getText(
+                      'Use the activation code provided with your device.',
+                      'استخدم رمز التفعيل المرفق مع جهازك.',
+                    ),
+                    style: const TextStyle(fontSize: 12, color: subtitle),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 22),
+
+                  _fieldLabel(getText('Invitation Code', 'كود الدعوة')),
+
+                  _inputField(
+                    controller: invitationCodeController,
+                    hint: getText('Enter Invitation Code', 'أدخل كود الدعوة'),
+                    icon: Icons.vpn_key_outlined,
+                    obscureText: true,
+                  ),
+
+                  const SizedBox(height: 8),
+
+                  Text(
+                    getText(
+                      'Enter the invitation code shared by your primary caregiver.',
+                      'أدخل كود الدعوة الذي شاركه معك مقدم الرعاية الأساسي.',
+                    ),
+                    style: const TextStyle(fontSize: 12, color: subtitle),
+                  ),
+                ],
+                const SizedBox(height: 28),
+
+                // Create account button
+
+                // Create account button
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: ElevatedButton(
+                    onPressed: isLoading ? null : createAccount,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: purple,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                    ),
+                    child: isLoading
+                        ? const SizedBox(
+                            width: 23,
+                            height: 23,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2.5,
+                            ),
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.arrow_forward, size: 19),
+                              const SizedBox(width: 12),
+                              Text(
+                                getText('Create account', 'إنشاء الحساب'),
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+
+                const SizedBox(height: 22),
+
+                // Login link
+                Center(
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    children: [
+                      Text(
+                        getText(
+                          'Already have an account? ',
+                          'لديك حساب بالفعل؟ ',
+                        ),
+                        style: const TextStyle(color: subtitle, fontSize: 13),
+                      ),
+                      GestureDetector(
+                        onTap: () {
+                          if (isLoading) return;
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const LoginScreen(),
+                            ),
+                          );
+                        },
+                        child: Text(
+                          getText('Log in', 'تسجيل الدخول'),
+                          style: const TextStyle(
+                            color: purple,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 25),
+              ],
+            ),
           ),
         ),
       ),
@@ -615,7 +700,7 @@ class _SignupScreenState extends State<SignupScreen> {
   // Back button
   Widget _backButton() {
     return InkWell(
-      onTap: () => Navigator.pop(context),
+      onTap: isLoading ? null : () => Navigator.pop(context),
       borderRadius: BorderRadius.circular(18),
       child: Container(
         width: 58,
@@ -681,7 +766,7 @@ class _SignupScreenState extends State<SignupScreen> {
     required VoidCallback onTap,
   }) {
     return InkWell(
-      onTap: onTap,
+      onTap: isLoading ? null : onTap,
       borderRadius: BorderRadius.circular(18),
       child: Container(
         height: 105,
@@ -743,6 +828,7 @@ class _SignupScreenState extends State<SignupScreen> {
       height: errorText == null ? 70 : 90,
       child: TextField(
         controller: controller,
+        enabled: !isLoading,
         keyboardType: keyboardType,
         obscureText: obscureText,
         style: const TextStyle(color: darkPurple, fontSize: 16),

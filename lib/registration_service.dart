@@ -23,6 +23,22 @@ class RegistrationService {
     return Map<String, dynamic>.from(result.data as Map);
   }
 
+  static Future<Map<String, dynamic>> registerFamilyMember({
+    required String fullName,
+    required String phoneE164,
+    required String invitationCode,
+  }) async {
+    final callable = _functions.httpsCallable('registerFamilyMember');
+
+    final result = await callable.call({
+      'fullName': fullName.trim(),
+      'phoneE164': phoneE164.trim(),
+      'invitationCode': invitationCode.trim(),
+    });
+
+    return Map<String, dynamic>.from(result.data as Map);
+  }
+
   static Future<Map<String, dynamic>> completePatientProfile({
     required String fullName,
     required String dateOfBirth,
