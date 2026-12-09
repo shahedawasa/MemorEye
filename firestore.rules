@@ -175,7 +175,6 @@ allow update: if isPrimaryCaregiver(patientId)
       "announcementCooldownSeconds",
       "audioMode",
       "introductionLength",
-      "safeZone",
       "updatedAt"
     ]);
     // =======================================
