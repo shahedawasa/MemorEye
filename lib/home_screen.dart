@@ -29,6 +29,52 @@ class _HomeScreenState extends State<HomeScreen> {
   static const red = Color(0xFFC85A65);
 
   int selectedIndex = 0;
+  bool _canAccessTab(int index) {
+    final hasSession =
+        session.CaregiverSession.caregiverId != null &&
+        session.CaregiverSession.patientId != null &&
+        (session.CaregiverSession.isPrimaryCaregiver ||
+            session.CaregiverSession.isFamilyMember);
+
+    if (!hasSession) {
+      return false;
+    }
+
+    switch (index) {
+      case 0:
+        return true;
+
+      case 1:
+        return session.CaregiverSession.canViewPeople;
+
+      case 2:
+        return session.CaregiverSession.canViewLocation;
+
+      case 3:
+        return session.CaregiverSession.isPrimaryCaregiver;
+
+      case 4:
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
+  void _selectTab(int index) {
+    if (!_canAccessTab(index)) {
+      showMessage('You do not have permission to access this screen.');
+      return;
+    }
+
+    if (selectedIndex == index) {
+      return;
+    }
+
+    setState(() {
+      selectedIndex = index;
+    });
+  }
 
   void showMessage(String message) {
     ScaffoldMessenger.of(
@@ -65,22 +111,33 @@ class _HomeScreenState extends State<HomeScreen> {
         session.CaregiverSession.canViewLocation ||
         session.CaregiverSession.canViewAlerts ||
         session.CaregiverSession.canViewPatientInfo;
+    final activeIndex = _canAccessTab(selectedIndex) ? selectedIndex : 0;
 
+    if (activeIndex != selectedIndex) {
+      final previousIndex = selectedIndex;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+
+        if (selectedIndex == previousIndex && !_canAccessTab(selectedIndex)) {
+          setState(() {
+            selectedIndex = 0;
+          });
+        }
+      });
+    }
+    if (!_canAccessTab(0)) {
+      return const Scaffold(body: Center(child: Text('Session unavailable.')));
+    }
     return Scaffold(
       backgroundColor: Colors.white,
-      body: selectedIndex == 4
-          ? SettingsScreen(
-              onHomePressed: () {
-                setState(() {
-                  selectedIndex = 0;
-                });
-              },
-            )
-          : selectedIndex == 1
+      body: activeIndex == 4
+          ? SettingsScreen(onHomePressed: () => _selectTab(0))
+          : activeIndex == 1
           ? const PeopleScreen()
-          : selectedIndex == 2
+          : activeIndex == 2
           ? const LocationScreen()
-          : selectedIndex == 3 && isPrimary
+          : activeIndex == 3
           ? const VoiceNotesScreen()
           : SafeArea(
               child: SingleChildScrollView(
@@ -256,7 +313,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-      bottomNavigationBar: _bottomNavigation(),
+      bottomNavigationBar: _bottomNavigation(activeIndex),
     );
   }
 
@@ -654,15 +711,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Bottom navigation
 
-  Widget _bottomNavigation() {
-    final isPrimary = session.CaregiverSession.caregiverRole == 'primary';
-
+  Widget _bottomNavigation(int activeIndex) {
     final items = <(int, IconData, String)>[
-      (0, Icons.home_outlined, 'Home'),
-      (1, Icons.people_outline, 'People'),
-      (2, Icons.location_on_outlined, 'Location'),
-      if (isPrimary) (3, Icons.volume_up_outlined, 'Voice Notes'),
-      (4, Icons.settings_outlined, 'Settings'),
+      if (_canAccessTab(0)) (0, Icons.home_outlined, 'Home'),
+
+      if (_canAccessTab(1)) (1, Icons.people_outline, 'People'),
+
+      if (_canAccessTab(2)) (2, Icons.location_on_outlined, 'Location'),
+
+      if (_canAccessTab(3)) (3, Icons.volume_up_outlined, 'Voice Notes'),
+
+      if (_canAccessTab(4)) (4, Icons.settings_outlined, 'Settings'),
     ];
 
     return Container(
@@ -677,15 +736,11 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Row(
             children: List.generate(items.length, (index) {
               final routeIndex = items[index].$1;
-              final selected = selectedIndex == routeIndex;
+              final selected = activeIndex == routeIndex;
 
               return Expanded(
                 child: InkWell(
-                  onTap: () {
-                    setState(() {
-                      selectedIndex = routeIndex;
-                    });
-                  },
+                  onTap: () => _selectTab(routeIndex),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
