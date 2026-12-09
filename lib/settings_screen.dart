@@ -414,18 +414,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
               );
             },
           ),
-          _settingDivider(),
-          _settingRow(
-            Icons.favorite_border,
-            AppLocalizations.of(context)!.patientSettings,
-            AppLocalizations.of(context)!.patientDescription,
-            () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const PatientInfoScreen()),
-              );
-            },
-          ),
+          if (CaregiverSession.canViewPatientInfo) ...[
+            _settingDivider(),
+            _settingRow(
+              Icons.favorite_border,
+              AppLocalizations.of(context)!.patientSettings,
+              AppLocalizations.of(context)!.patientDescription,
+              () {
+                if (!CaregiverSession.canViewPatientInfo) {
+                  showMessage(
+                    isArabic ? 'ليس لديك صلاحية عرض معلومات المريض.' : 'You do not have permission to view patient information.',
+                  );
+                  return;
+                }
+
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PatientInfoScreen()),
+                );
+              },
+            ),
+          ],
           _settingDivider(),
           _settingRow(
             Icons.notifications_none,

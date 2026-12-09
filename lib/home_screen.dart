@@ -7,7 +7,7 @@ import 'location_screen.dart';
 import 'settings_screen.dart';
 import 'people_screen.dart';
 import 'caregiver_info_screen.dart';
-import 'notification_service.dart';
+
 import 'caregiver_session.dart' as session;
 
 import 'package:intl/intl.dart';
@@ -25,8 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const lavender = Color(0xFFF0EAF9);
   static const borderColor = Color(0xFFE7E1F0);
   static const subtitle = Color(0xFF80758F);
-  static const green = Color(0xFF4A8A61);
-  static const lightGreen = Color(0xFFEAF5ED);
+
   static const red = Color(0xFFC85A65);
 
   int selectedIndex = 0;
@@ -38,15 +37,34 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void openNotifications() {
+    if (!session.CaregiverSession.canViewAlerts) {
+      showMessage('You do not have permission to view alerts.');
+      return;
+    }
+
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const NotificationsScreen()),
+      MaterialPageRoute(builder: (_) => const NotificationsScreen()),
     );
+  }
+
+  void _openProtectedScreen({required bool allowed, required Widget screen}) {
+    if (!allowed) {
+      showMessage('You do not have permission to access this screen.');
+      return;
+    }
+
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
   }
 
   @override
   Widget build(BuildContext context) {
     final isPrimary = session.CaregiverSession.caregiverRole == 'primary';
+    final hasQuickAccess =
+        isPrimary ||
+        session.CaregiverSession.canViewLocation ||
+        session.CaregiverSession.canViewAlerts ||
+        session.CaregiverSession.canViewPatientInfo;
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -103,284 +121,134 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        _notificationButton(),
+                        if (session.CaregiverSession.canViewAlerts) ...[
+                          const SizedBox(width: 8),
+                          _notificationButton(),
+                        ],
                       ],
                     ),
 
                     const SizedBox(height: 20),
 
                     // Patient card
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const PatientInfoScreen(),
-                          ),
-                        );
-                      },
-                      child: _patientCard(),
-                    ),
+                    if (session.CaregiverSession.canViewPatientProfile) ...[
+                      GestureDetector(
+                        onTap: session.CaregiverSession.canViewPatientInfo
+                            ? () {
+                                if (!session
+                                    .CaregiverSession
+                                    .canViewPatientInfo) {
+                                  return;
+                                }
 
-                    const SizedBox(height: 25),
-
-                    // Quick access title
-                    const Text(
-                      'Quick access',
-                      style: TextStyle(
-                        color: darkPurple,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        const PatientInfoScreen(),
+                                  ),
+                                );
+                              }
+                            : null,
+                        child: _patientCard(),
                       ),
-                    ),
-
-                    const SizedBox(height: 15),
-
-                    // Voice notes - Primary Caregiver only
-                    if (isPrimary) ...[
-                      _voiceNotesButton(),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 25),
                     ],
 
-                    // First row
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _quickAccessCard(
-                            icon: Icons.location_on_outlined,
-                            title: 'Location',
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => const LocationScreen(),
-                                ),
-                              );
-                            },
-                          ),
+                    if (hasQuickAccess) ...[
+                      const Text(
+                        'Quick access',
+                        style: TextStyle(
+                          color: darkPurple,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _quickAccessCard(
-                            icon: Icons.person_outline,
-                            title: 'Caregiver Info',
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      const CaregiverInfoScreen(),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
+                      ),
+
+                      const SizedBox(height: 15),
+
+                      if (isPrimary) ...[
+                        _voiceNotesButton(),
+                        const SizedBox(height: 14),
                       ],
-                    ),
 
-                    const SizedBox(height: 10),
+                      _quickAccessSection(),
 
-                    // Second row
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _quickAccessCard(
-                            icon: Icons.notifications_none,
-                            title: 'Alerts',
-                            onTap: openNotifications,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _quickAccessCard(
-                            icon: Icons.description_outlined,
-                            title: 'Patient info',
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      const PatientInfoScreen(),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 15),
-
+                      const SizedBox(height: 15),
+                    ],
                     // Emergency assistance
-                    _emergencyButton(),
+                    if (session.CaregiverSession.canSendEmergency) ...[
+                      _emergencyButton(),
+                      const SizedBox(height: 28),
+                    ],
 
-                    const SizedBox(height: 28),
-
-                    // Recent activity header
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Recent activity',
-                          style: TextStyle(
-                            color: darkPurple,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) =>
-                                    const NotificationsScreen(),
-                              ),
-                            );
-                          },
-                          child: const Text(
-                            'See all',
+                    if (session.CaregiverSession.canViewAlerts) ...[
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Recent activity',
                             style: TextStyle(
-                              color: purple,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                              color: darkPurple,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
+                          TextButton(
+                            onPressed: openNotifications,
+                            child: const Text(
+                              'See all',
+                              style: TextStyle(
+                                color: purple,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 25,
+                          horizontal: 15,
                         ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 10),
-
-                    // Empty Recent activity box
-                    ValueListenableBuilder<int>(
-                      valueListenable: NotificationService.notificationUpdates,
-                      builder: (context, updateCount, child) {
-                        final recentNotifications = NotificationService
-                            .notifications
-                            .take(2)
-                            .toList();
-
-                        if (recentNotifications.isEmpty) {
-                          return Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 25,
-                              horizontal: 15,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              border: Border.all(
-                                color: borderColor,
-                                width: 1.2,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border.all(color: borderColor, width: 1.2),
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        child: const Column(
+                          children: [
+                            CircleAvatar(
+                              radius: 27,
+                              backgroundColor: lavender,
+                              child: Icon(
+                                Icons.notifications_none,
+                                color: purple,
+                                size: 27,
                               ),
-                              borderRadius: BorderRadius.circular(22),
                             ),
-                            child: const Column(
-                              children: [
-                                CircleAvatar(
-                                  radius: 27,
-                                  backgroundColor: lavender,
-                                  child: Icon(
-                                    Icons.notifications_none,
-                                    color: purple,
-                                    size: 27,
-                                  ),
-                                ),
-                                SizedBox(height: 12),
-                                Text(
-                                  'No recent activity',
-                                  style: TextStyle(
-                                    color: darkPurple,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                SizedBox(height: 6),
-                                Text(
-                                  'Your recent activities will appear here.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: subtitle,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
+                            SizedBox(height: 12),
+                            Text(
+                              'Activity unavailable',
+                              style: TextStyle(
+                                color: darkPurple,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          );
-                        }
-
-                        return Column(
-                          children: recentNotifications.map((item) {
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 9),
-                              padding: const EdgeInsets.all(13),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                border: Border.all(
-                                  color: borderColor,
-                                  width: 1.1,
-                                ),
-                                borderRadius: BorderRadius.circular(19),
-                              ),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 42,
-                                    height: 42,
-                                    decoration: BoxDecoration(
-                                      color: item['background'],
-                                      borderRadius: BorderRadius.circular(13),
-                                    ),
-                                    child: Icon(
-                                      item['icon'],
-                                      color: item['color'],
-                                      size: 21,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 11),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item['title'],
-                                          style: const TextStyle(
-                                            color: darkPurple,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          item['description'],
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: subtitle,
-                                            fontSize: 10,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          item['time'],
-                                          style: const TextStyle(
-                                            color: subtitle,
-                                            fontSize: 9,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
-                        );
-                      },
-                    ),
+                            SizedBox(height: 6),
+                            Text(
+                              'Live activity is not available yet.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: subtitle, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
 
                     const SizedBox(height: 15),
                   ],
@@ -392,7 +260,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Notification button
   Widget _notificationButton() {
     return InkWell(
       onTap: openNotifications,
@@ -404,181 +271,135 @@ class _HomeScreenState extends State<HomeScreen> {
           border: Border.all(color: borderColor, width: 1.3),
           borderRadius: BorderRadius.circular(17),
         ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            const Icon(Icons.notifications_none, color: darkPurple, size: 23),
-            Positioned(
-              top: 9,
-              right: 10,
-              child: Container(
-                width: 8,
-                height: 8,
-                decoration: const BoxDecoration(
-                  color: purple,
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ),
-          ],
+        child: const Icon(
+          Icons.notifications_none,
+          color: darkPurple,
+          size: 23,
         ),
       ),
     );
   }
 
-  // Patient information card
   Widget _patientCard() {
-    return ValueListenableBuilder<bool>(
-      valueListenable: NotificationService.isInsideSafeZone,
-      builder: (context, isSafe, child) {
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: borderColor, width: 1.2),
-            borderRadius: BorderRadius.circular(23),
-          ),
-          child: Column(
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: borderColor, width: 1.2),
+        borderRadius: BorderRadius.circular(23),
+      ),
+      child: Column(
+        children: [
+          Row(
             children: [
-              // Patient information
-              Row(
-                children: [
-                  Container(
-                    width: 58,
-                    height: 58,
-                    decoration: const BoxDecoration(
-                      color: lavender,
-                      shape: BoxShape.circle,
+              Container(
+                width: 58,
+                height: 58,
+                decoration: const BoxDecoration(
+                  color: lavender,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.person, color: purple, size: 35),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'YOUR PATIENT',
+                      style: TextStyle(
+                        color: subtitle,
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1,
+                      ),
                     ),
-                    child: const Icon(Icons.person, color: purple, size: 35),
-                  ),
-
-                  const SizedBox(width: 13),
-
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    const SizedBox(height: 5),
+                    Text(
+                      session.CaregiverSession.patientData?['fullName'] ??
+                          'Patient',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: darkPurple,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    const Row(
                       children: [
-                        Text(
-                          'YOUR PATIENT',
-                          style: TextStyle(
-                            color: subtitle,
-                            fontSize: 9,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1,
+                        Icon(Icons.circle, color: subtitle, size: 8),
+                        SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            'Device status unavailable',
+                            style: TextStyle(color: subtitle, fontSize: 10),
                           ),
-                        ),
-                        SizedBox(height: 5),
-                        Text(
-                          session.CaregiverSession.patientData?['fullName'] ??
-                              'Patient',
-
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: darkPurple,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        SizedBox(height: 5),
-                        Row(
-                          children: [
-                            Icon(Icons.circle, color: green, size: 8),
-                            SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'Safe & connected',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: subtitle, fontSize: 10),
-                              ),
-                            ),
-                          ],
                         ),
                       ],
-                    ),
-                  ),
-
-                  const SizedBox(width: 5),
-
-                  const Icon(Icons.chevron_right, color: subtitle, size: 23),
-                ],
-              ),
-
-              const SizedBox(height: 16),
-
-              // Safety status
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: isSafe ? lightGreen : const Color(0xFFFCEBEC),
-                  borderRadius: BorderRadius.circular(17),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: isSafe
-                            ? const Color(0xFFD9EFE0)
-                            : const Color(0xFFF8DADD),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        isSafe
-                            ? Icons.shield_outlined
-                            : Icons.warning_amber_rounded,
-                        color: isSafe ? green : const Color(0xFFC85A65),
-                        size: 21,
-                      ),
-                    ),
-
-                    const SizedBox(width: 10),
-
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isSafe
-                                ? '${session.CaregiverSession.patientData?['fullName'] ?? 'Patient'} is safe'
-                                : '${session.CaregiverSession.patientData?['fullName'] ?? 'Patient'} is outside the safe zone',
-                            style: TextStyle(
-                              color: isSafe
-                                  ? const Color(0xFF397B52)
-                                  : const Color(0xFFC85A65),
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          SizedBox(height: 3),
-                          Text(
-                            'Last checked 6 minutes ago',
-                            style: TextStyle(color: green, fontSize: 9),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    Icon(
-                      isSafe ? Icons.check_circle_outline : Icons.error_outline,
-                      color: isSafe ? green : const Color(0xFFC85A65),
-                      size: 22,
                     ),
                   ],
                 ),
               ),
+              if (session.CaregiverSession.canViewPatientInfo) ...[
+                const SizedBox(width: 5),
+                const Icon(Icons.chevron_right, color: subtitle, size: 23),
+              ],
             ],
           ),
-        );
-      },
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: lavender,
+              borderRadius: BorderRadius.circular(17),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.shield_outlined,
+                    color: purple,
+                    size: 21,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Safety status unknown',
+                        style: TextStyle(
+                          color: darkPurple,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: 3),
+                      Text(
+                        'Live monitoring is not available yet.',
+                        style: TextStyle(color: subtitle, fontSize: 9),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.info_outline, color: subtitle, size: 22),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -615,6 +436,64 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _quickAccessSection() {
+    final cards = <Widget>[
+      if (session.CaregiverSession.canViewLocation)
+        _quickAccessCard(
+          icon: Icons.location_on_outlined,
+          title: 'Location',
+          onTap: () => _openProtectedScreen(
+            allowed: session.CaregiverSession.canViewLocation,
+            screen: const LocationScreen(),
+          ),
+        ),
+
+      if (session.CaregiverSession.isPrimaryCaregiver)
+        _quickAccessCard(
+          icon: Icons.person_outline,
+          title: 'Caregiver Info',
+          onTap: () => _openProtectedScreen(
+            allowed: session.CaregiverSession.isPrimaryCaregiver,
+            screen: const CaregiverInfoScreen(),
+          ),
+        ),
+
+      if (session.CaregiverSession.canViewAlerts)
+        _quickAccessCard(
+          icon: Icons.notifications_none,
+          title: 'Alerts',
+          onTap: () => _openProtectedScreen(
+            allowed: session.CaregiverSession.canViewAlerts,
+            screen: const NotificationsScreen(),
+          ),
+        ),
+
+      if (session.CaregiverSession.canViewPatientInfo)
+        _quickAccessCard(
+          icon: Icons.description_outlined,
+          title: 'Patient info',
+          onTap: () => _openProtectedScreen(
+            allowed: session.CaregiverSession.canViewPatientInfo,
+            screen: const PatientInfoScreen(),
+          ),
+        ),
+    ];
+
+    if (cards.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      crossAxisSpacing: 10,
+      mainAxisSpacing: 10,
+      mainAxisExtent: 94,
+      children: cards,
     );
   }
 
@@ -670,6 +549,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _emergencyButton() {
     return InkWell(
       onTap: () {
+        if (!session.CaregiverSession.canSendEmergency) {
+          showMessage('You do not have permission to send emergency alerts.');
+          return;
+        }
+
         showDialog(
           context: context,
           builder: (context) => AlertDialog(
@@ -681,7 +565,7 @@ class _HomeScreenState extends State<HomeScreen> {
               style: TextStyle(color: darkPurple, fontWeight: FontWeight.bold),
             ),
             content: const Text(
-              'Are you sure you want to send an emergency alert to your care circle?',
+              'This is a demonstration. No real emergency alert will be sent.',
               style: TextStyle(color: subtitle, fontSize: 14),
             ),
             actions: [
@@ -693,6 +577,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               ElevatedButton(
                 onPressed: () {
+                  if (!session.CaregiverSession.canSendEmergency) {
+                    Navigator.pop(context);
+                    showMessage(
+                      'You do not have permission to send emergency alerts.',
+                    );
+                    return;
+                  }
+
                   Navigator.pop(context);
                   showMessage('Demo only: Emergency alert has not been sent.');
                 },
@@ -745,7 +637,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   SizedBox(height: 3),
                   Text(
-                    'Send an alert to your care circle',
+                    'Demo only - alert delivery unavailable',
                     maxLines: 1,
                     style: TextStyle(color: Colors.white, fontSize: 9),
                   ),

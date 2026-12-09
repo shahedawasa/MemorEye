@@ -81,6 +81,10 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   void initState() {
     super.initState();
 
+    if (!CaregiverSession.canViewPatientInfo) {
+      return;
+    }
+
     final existingPatient = CaregiverSession.patientData ?? <String, dynamic>{};
 
     final emergencyContact = existingPatient['emergencyContact'] is Map
@@ -238,7 +242,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
       MaterialPageRoute(builder: (_) => const AddressPickerScreen()),
     );
 
-    if (result == null || !mounted) return;
+    if (result == null || !mounted || !canEdit) return;
 
     setState(() {
       address = (result['address'] ?? '').toString();
@@ -365,6 +369,44 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!CaregiverSession.canViewPatientInfo) {
+      return Scaffold(
+        backgroundColor: background,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          foregroundColor: darkPurple,
+          elevation: 0,
+          title: const Text('Patient Info'),
+        ),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.lock_outline, size: 48, color: purple),
+                SizedBox(height: 16),
+                Text(
+                  'Access denied',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: darkPurple,
+                  ),
+                ),
+                SizedBox(height: 8),
+                Text(
+                  'You do not have permission to view patient information.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: muted),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return PopScope(
       canPop: !_isSaving,
       child: Scaffold(
@@ -531,7 +573,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
                 const SizedBox(height: 12),
 
                 _textField(
-                  readOnly: !isPrimary,
+                  readOnly: !canEdit,
                   controller: emergencyPhoneController,
                   hint: 'Contact phone number',
                   icon: Icons.phone_outlined,
