@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
+import 'familiar_people_service.dart';
 import 'caregiver_session.dart';
 
 import 'dart:io';
@@ -19,43 +22,15 @@ class _PeopleScreenState extends State<PeopleScreen> {
   static const lavender = Color(0xFFF0EAF9);
   static const borderColor = Color(0xFFE7E1F0);
   static const subtitle = Color(0xFF80758F);
-  final List<Map<String, String>> people = [
-    {
-      'name': 'Sarah Mitchell',
-      'initials': 'SM',
-      'relationship': 'Daughter',
-      'description':
-          "${CaregiverSession.patientData?['fullName'] ?? 'The patient'}'s oldest daughter and primary caregiver.",
-      'memory':
-          "${CaregiverSession.patientData?['fullName'] ?? 'The patient'} loves telling the story of Sarah’s first day.",
-    },
-    {
-      'name': 'James Mitchell',
-      'initials': 'JM',
-      'relationship': 'Son',
-      'description':
-          "${CaregiverSession.patientData?['fullName'] ?? 'The patient'}'s son. Visits every Sunday afternoon.",
-      'memory':
-          "James and ${CaregiverSession.patientData?['fullName'] ?? 'the patient'} used to repair old radios together.",
-    },
-    {
-      'name': 'Margaret Mitchell',
-      'initials': 'MM',
-      'relationship': 'Wife',
-      'description':
-          "${CaregiverSession.patientData?['fullName'] ?? 'The patient'}'s wife of 52 years.",
-      'memory': 'They met at a community dance in 1971.',
-    },
-    {
-      'name': 'Dr. Robert Lee',
-      'initials': 'RL',
-      'relationship': 'Doctor',
-      'description':
-          "${CaregiverSession.patientData?['fullName'] ?? 'The patient'}'s trusted family doctor.",
-      'memory':
-          "Robert has cared for ${CaregiverSession.patientData?['fullName'] ?? 'the patient'} for many years.",
-    },
-  ];
+  bool get _canViewPeople => CaregiverSession.canViewPeople;
+
+  bool get _canManagePeople =>
+      _canViewPeople && CaregiverSession.isPrimaryCaregiver;
+
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _peopleStream;
+
+  String? _streamPatientId;
+  String? _streamUserId;
 
   final nameController = TextEditingController();
   final relationshipController = TextEditingController();
@@ -64,6 +39,51 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   String? newPersonPhoto;
   String? selectedGender;
+  @override
+  void initState() {
+    super.initState();
+    _initializePeopleStream();
+  }
+
+  void _initializePeopleStream() {
+    final patientId = CaregiverSession.patientId;
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+
+    _peopleStream = null;
+    _streamPatientId = null;
+    _streamUserId = null;
+
+    if (!_canViewPeople ||
+        patientId == null ||
+        patientId.trim().isEmpty ||
+        patientId.contains('/') ||
+        userId == null ||
+        userId != CaregiverSession.caregiverId) {
+      return;
+    }
+
+    _streamPatientId = patientId;
+    _streamUserId = userId;
+
+    _peopleStream = FamiliarPeopleService.watchPeople(patientId);
+  }
+
+  bool get _isPeopleSessionValid {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+
+    return _canViewPeople &&
+        _peopleStream != null &&
+        _streamPatientId != null &&
+        _streamUserId != null &&
+        currentUserId == _streamUserId &&
+        CaregiverSession.caregiverId == _streamUserId &&
+        CaregiverSession.patientId == _streamPatientId;
+  }
+
+  bool _canDisplayPeopleSnapshot(QuerySnapshot<Map<String, dynamic>> snapshot) {
+    return _isPeopleSessionValid &&
+        FamiliarPeopleService.isServerConfirmed(snapshot);
+  }
 
   void showMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(
@@ -73,6 +93,196 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_isPeopleSessionValid) {
+      return const Scaffold(
+        backgroundColor: Colors.white,
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lock_outline, size: 48, color: purple),
+                  SizedBox(height: 16),
+                  Text(
+                    'Access denied',
+                    style: TextStyle(
+                      color: darkPurple,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    'You do not have permission to view familiar people.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: subtitle, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _peopleStream,
+      builder: (context, snapshot) {
+        if (!_isPeopleSessionValid) {
+          return _buildPeopleState(
+            title: 'Access denied',
+            message: 'You do not have permission to view familiar people.',
+            icon: Icons.lock_outline,
+          );
+        }
+
+        if (snapshot.hasError) {
+          final error = snapshot.error;
+
+          if (error is FirebaseException && error.code == 'permission-denied') {
+            return _buildPeopleState(
+              title: 'Access denied',
+              message: 'Your access to familiar people is restricted.',
+              icon: Icons.lock_outline,
+            );
+          }
+
+          return _buildPeopleState(
+            title: 'Unable to load familiar people',
+            message: 'Please check your connection and try again.',
+            icon: Icons.error_outline,
+          );
+        }
+
+        if (snapshot.connectionState == ConnectionState.waiting ||
+            !snapshot.hasData) {
+          return _buildPeopleState(
+            title: 'Loading familiar people',
+            message: 'Retrieving information from the server.',
+            isLoading: true,
+          );
+        }
+
+        if (!_canDisplayPeopleSnapshot(snapshot.data!)) {
+          return _buildPeopleState(
+            title: 'Waiting for server connection',
+            message: 'Familiar people will be displayed once the server confirms the data.',
+            icon: Icons.cloud_off_outlined,
+          );
+        }
+
+        final people = _mapPeopleDocuments(snapshot.data!);
+
+        return _buildPeopleContent(context, people);
+      },
+    );
+  }
+
+  String _readString(dynamic value) {
+    return value is String ? value.trim() : '';
+  }
+
+  String _getInitials(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+
+    if (parts.isEmpty) {
+      return '?';
+    }
+
+    if (parts.length == 1) {
+      return parts.first.characters.first.toUpperCase();
+    }
+
+    return (parts.first.characters.first + parts.last.characters.first)
+        .toUpperCase();
+  }
+
+  List<Map<String, String>> _mapPeopleDocuments(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    if (!_canDisplayPeopleSnapshot(snapshot)) {
+      return [];
+    }
+
+    return snapshot.docs.where((doc) => doc.data()['isActive'] == true).map((
+      doc,
+    ) {
+      final data = doc.data();
+
+      final name = _readString(data['fullName']);
+      final gender = _readString(data['gender']).toLowerCase();
+
+      final enrollmentStatus = _readString(data['enrollmentStatus']);
+
+      return <String, String>{
+        'id': doc.id,
+        'name': name.isEmpty ? 'Name unavailable' : name,
+        'initials': _getInitials(name),
+        'relationship': _readString(data['relationshipType']),
+        'gender': gender == 'male'
+            ? 'Male'
+            : gender == 'female'
+            ? 'Female'
+            : '',
+        'memory': _readString(data['memoryCue']),
+        'enrollmentStatus':
+            ['pending', 'ready', 'failed'].contains(enrollmentStatus)
+            ? enrollmentStatus
+            : 'unknown',
+      };
+    }).toList();
+  }
+
+  Widget _buildPeopleState({
+    required String title,
+    required String message,
+    IconData? icon,
+    bool isLoading = false,
+  }) {
+    return SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isLoading)
+                const CircularProgressIndicator(color: purple)
+              else
+                Icon(icon ?? Icons.info_outline, color: purple, size: 48),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: darkPurple,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: subtitle, fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPeopleContent(
+    BuildContext context,
+    List<Map<String, String>> people,
+  ) {
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(18, 22, 18, 20),
@@ -101,19 +311,24 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     ],
                   ),
                 ),
-                InkWell(
-                  onTap: () => showAddPersonSheet(),
-                  borderRadius: BorderRadius.circular(15),
-                  child: Container(
-                    width: 43,
-                    height: 43,
-                    decoration: BoxDecoration(
-                      color: purple,
-                      borderRadius: BorderRadius.circular(15),
+                if (_isPeopleSessionValid && _canManagePeople)
+                  InkWell(
+                    onTap: () => showAddPersonSheet(),
+                    borderRadius: BorderRadius.circular(15),
+                    child: Container(
+                      width: 43,
+                      height: 43,
+                      decoration: BoxDecoration(
+                        color: purple,
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      child: const Icon(
+                        Icons.add,
+                        color: Colors.white,
+                        size: 26,
+                      ),
                     ),
-                    child: const Icon(Icons.add, color: Colors.white, size: 26),
                   ),
-                ),
               ],
             ),
 
@@ -157,7 +372,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                         ),
                         SizedBox(height: 5),
                         Text(
-                          'MemorEye gently shares names and memories through the glasses.',
+                          'Add familiar people and their memories to prepare them for face recognition.',
                           style: TextStyle(
                             color: subtitle,
                             fontSize: 11,
@@ -185,32 +400,31 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                TextButton(
-                  onPressed: () => showAddPersonSheet(),
-                  child: const Text(
-                    'Add person',
-                    style: TextStyle(
-                      color: purple,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
+                if (_isPeopleSessionValid && _canManagePeople)
+                  TextButton(
+                    onPressed: () => showAddPersonSheet(),
+                    child: const Text(
+                      'Add person',
+                      style: TextStyle(
+                        color: purple,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
 
             const SizedBox(height: 5),
 
             // People cards
-            ...people.asMap().entries.map((entry) {
-              final index = entry.key;
-              final person = entry.value;
-
+            ...people.map((person) {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _personCard(
                   context,
-                  index: index,
+                  personId: person['id']!,
+                  people: people,
                   name: person['name']!,
                   initials: person['initials']!,
                   relationship: person['relationship']!,
@@ -228,6 +442,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
   }
 
   Future<void> showAddPersonSheet() async {
+    if (!mounted) return;
+
+    if (!_isPeopleSessionValid || !_canManagePeople) {
+      showMessage(context, 'Access denied.');
+      return;
+    }
+
     nameController.clear();
     relationshipController.clear();
     memoryController.clear();
@@ -310,12 +531,38 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                     children: [
                                       GestureDetector(
                                         onTap: () async {
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
+
                                           final picker = ImagePicker();
                                           final image = await picker.pickImage(
                                             source: ImageSource.gallery,
                                             imageQuality: 80,
                                             maxWidth: 1000,
                                           );
+
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
 
                                           if (image != null) {
                                             setSheetState(() {
@@ -346,12 +593,37 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                       const SizedBox(height: 5),
                                       GestureDetector(
                                         onTap: () async {
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
+
                                           final picker = ImagePicker();
                                           final image = await picker.pickImage(
                                             source: ImageSource.gallery,
                                             imageQuality: 80,
                                             maxWidth: 1000,
                                           );
+
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
 
                                           if (image != null) {
                                             setSheetState(() {
@@ -516,38 +788,23 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   height: 51,
                                   child: ElevatedButton(
                                     onPressed: () {
+                                      if (!mounted || !context.mounted) {
+                                        return;
+                                      }
+
+                                      if (!_isPeopleSessionValid ||
+                                          !_canManagePeople) {
+                                        showMessage(context, 'Access denied.');
+                                        return;
+                                      }
+
                                       if (!formKey.currentState!.validate()) {
                                         return;
                                       }
 
-                                      final name = nameController.text.trim();
-
-                                      final initials = name
-                                          .split(' ')
-                                          .where((part) => part.isNotEmpty)
-                                          .take(2)
-                                          .map((part) => part[0].toUpperCase())
-                                          .join();
-
-                                      setState(() {
-                                        people.add({
-                                          'name': name,
-                                          'initials': initials,
-                                          'relationship': relationshipController
-                                              .text
-                                              .trim(),
-                                          'gender': selectedGender!,
-                                          'memory': memoryController.text
-                                              .trim(),
-                                          'photo': photoPath ?? '',
-                                        });
-                                      });
-
-                                      Navigator.pop(sheetContext);
-
                                       showMessage(
-                                        this.context,
-                                        'Person added successfully.',
+                                        context,
+                                        'Saving familiar people is not available yet.',
                                       );
                                     },
                                     style: ElevatedButton.styleFrom(
@@ -591,14 +848,35 @@ class _PeopleScreenState extends State<PeopleScreen> {
     );
   }
 
-  Future<void> showEditPersonSheet(int index) async {
-    final person = people[index];
+  Future<void> showEditPersonSheet(
+    String personId,
+    List<Map<String, String>> people,
+  ) async {
+    if (!mounted) {
+      return;
+    }
+
+    if (!_isPeopleSessionValid || !_canManagePeople) {
+      showMessage(context, 'Access denied.');
+      return;
+    }
+
+    final matches = people.where((person) => person['id'] == personId);
+
+    if (matches.isEmpty) {
+      showMessage(context, 'This person is no longer available.');
+      return;
+    }
+
+    final person = matches.first;
 
     nameController.text = person['name'] ?? '';
     relationshipController.text = person['relationship'] ?? '';
     memoryController.text = person['memory'] ?? '';
 
-    selectedGender = person['gender'];
+    final gender = person['gender'];
+
+    selectedGender = gender == 'Male' || gender == 'Female' ? gender : null;
     String? photoPath = person['photo'];
 
     final formKey = GlobalKey<FormState>();
@@ -675,12 +953,36 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                     children: [
                                       GestureDetector(
                                         onTap: () async {
-                                          final image = await ImagePicker()
-                                              .pickImage(
-                                                source: ImageSource.gallery,
-                                                imageQuality: 80,
-                                                maxWidth: 1000,
-                                              );
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
+
+                                          final picker = ImagePicker();
+                                          final image = await picker.pickImage(
+                                            source: ImageSource.gallery,
+                                            imageQuality: 80,
+                                            maxWidth: 1000,
+                                          );
+
+                                          if (!mounted || !context.mounted) {
+                                            return;
+                                          }
+                                          if (!_isPeopleSessionValid ||
+                                              !_canManagePeople) {
+                                            showMessage(
+                                              context,
+                                              'Access denied.',
+                                            );
+                                            return;
+                                          }
 
                                           if (image != null) {
                                             setSheetState(() {
@@ -717,27 +1019,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                         ),
                                       ),
                                       const SizedBox(height: 5),
-                                      Center(
-                                        child: TextButton.icon(
-                                          onPressed: () async {
-                                            // اتركي كود الحذف الحالي كما هو
-                                          },
-                                          icon: const Icon(
-                                            Icons.delete_outline,
-                                            size: 18,
-                                            color: purple,
-                                          ),
-                                          label: const Text(
-                                            'Delete person',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                          style: TextButton.styleFrom(
-                                            foregroundColor: purple,
-                                          ),
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
@@ -850,39 +1131,23 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   height: 51,
                                   child: ElevatedButton(
                                     onPressed: () {
+                                      if (!mounted || !context.mounted) {
+                                        return;
+                                      }
+
+                                      if (!_isPeopleSessionValid ||
+                                          !_canManagePeople) {
+                                        showMessage(context, 'Access denied.');
+                                        return;
+                                      }
+
                                       if (!formKey.currentState!.validate()) {
                                         return;
                                       }
 
-                                      final name = nameController.text.trim();
-
-                                      final initials = name
-                                          .split(' ')
-                                          .where((part) => part.isNotEmpty)
-                                          .take(2)
-                                          .map((part) => part[0].toUpperCase())
-                                          .join();
-
-                                      setState(() {
-                                        people[index] = {
-                                          ...people[index],
-                                          'name': name,
-                                          'initials': initials,
-                                          'relationship': relationshipController
-                                              .text
-                                              .trim(),
-                                          'gender': selectedGender!,
-                                          'memory': memoryController.text
-                                              .trim(),
-                                          'photo': photoPath ?? '',
-                                        };
-                                      });
-
-                                      Navigator.pop(sheetContext);
-
                                       showMessage(
-                                        this.context,
-                                        'Person updated successfully.',
+                                        context,
+                                        'Updating familiar people is not available yet.',
                                       );
                                     },
                                     style: ElevatedButton.styleFrom(
@@ -909,58 +1174,23 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   width: double.infinity,
                                   child: Center(
                                     child: TextButton.icon(
-                                      onPressed: () async {
-                                        final confirm = await showDialog<bool>(
-                                          context: sheetContext,
-                                          builder: (dialogContext) {
-                                            return AlertDialog(
-                                              title: const Text(
-                                                'Delete person?',
-                                              ),
-                                              content: const Text(
-                                                'Are you sure you want to remove this person?',
-                                              ),
-                                              actions: [
-                                                TextButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        dialogContext,
-                                                        false,
-                                                      ),
-                                                  child: const Text('Cancel'),
-                                                ),
-                                                TextButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        dialogContext,
-                                                        true,
-                                                      ),
-                                                  child: const Text(
-                                                    'Delete',
-                                                    style: TextStyle(
-                                                      color: Color(0xFFC85A65),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        );
-
-                                        if (confirm == true) {
-                                          setState(() {
-                                            people.removeAt(index);
-                                          });
-
-                                          if (sheetContext.mounted) {
-                                            Navigator.pop(sheetContext);
-                                          }
-
-                                          showMessage(
-                                            this.context,
-                                            'Person deleted successfully.',
-                                          );
+                                      onPressed: () {
+                                        if (!mounted || !context.mounted) {
+                                          return;
                                         }
+                                        if (!_isPeopleSessionValid ||
+                                            !_canManagePeople) {
+                                          showMessage(
+                                            context,
+                                            'Access denied.',
+                                          );
+                                          return;
+                                        }
+
+                                        showMessage(
+                                          context,
+                                          'Deleting familiar people is not available yet.',
+                                        );
                                       },
                                       icon: const Icon(
                                         Icons.delete_outline,
@@ -1049,7 +1279,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   Widget _personCard(
     BuildContext context, {
-    required int index,
+    required String personId,
+    required List<Map<String, String>> people,
     required String name,
     required String initials,
     required String relationship,
@@ -1105,14 +1336,15 @@ class _PeopleScreenState extends State<PeopleScreen> {
                         ),
                       ),
                     ),
-                    InkWell(
-                      onTap: () => showEditPersonSheet(index),
-                      child: const Icon(
-                        Icons.edit_outlined,
-                        color: subtitle,
-                        size: 18,
+                    if (_isPeopleSessionValid && _canManagePeople)
+                      InkWell(
+                        onTap: () => showEditPersonSheet(personId, people),
+                        child: const Icon(
+                          Icons.edit_outlined,
+                          color: subtitle,
+                          size: 18,
+                        ),
                       ),
-                    ),
                   ],
                 ),
 

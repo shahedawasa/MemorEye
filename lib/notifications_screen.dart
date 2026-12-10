@@ -15,7 +15,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   static const lavender = Color(0xFFF0EAF9);
   static const borderColor = Color(0xFFE7E1F0);
   static const subtitle = Color(0xFF80758F);
-  static const green = Color(0xFF4A8A61);
   List<Map<String, dynamic>> get notifications =>
       NotificationService.notifications;
   int get unreadCount =>

@@ -491,7 +491,10 @@ class _AddYourVoiceScreenState extends State<AddYourVoiceScreen> {
                 TextButton(
                   onPressed: () async {
                     await resetRecording();
-                    if (mounted) Navigator.pop(context);
+
+                    if (!context.mounted) return;
+
+                    Navigator.pop(context);
                   },
                   child: Text(
                     t('Cancel', 'إلغاء'),
