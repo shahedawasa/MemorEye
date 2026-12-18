@@ -2,12 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'familiar_person_photo_picker.dart';
 import 'familiar_people_service.dart';
 import 'caregiver_session.dart';
-
-import 'dart:io';
-
-import 'package:image_picker/image_picker.dart';
 
 class PeopleScreen extends StatefulWidget {
   const PeopleScreen({super.key});
@@ -37,7 +34,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
   final descriptionController = TextEditingController();
   final memoryController = TextEditingController();
 
-  String? newPersonPhoto;
   String? selectedGender;
   @override
   void initState() {
@@ -454,7 +450,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
     memoryController.clear();
 
     final formKey = GlobalKey<FormState>();
-    String? photoPath;
+    final List<FamiliarPersonPhoto> selectedPhotos = [];
+    bool isPickingPhotos = false;
     selectedGender = null;
 
     await showModalBottomSheet(
@@ -525,146 +522,17 @@ class _PeopleScreenState extends State<PeopleScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                // Photo
-                                Center(
-                                  child: Column(
-                                    children: [
-                                      GestureDetector(
-                                        onTap: () async {
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          final picker = ImagePicker();
-                                          final image = await picker.pickImage(
-                                            source: ImageSource.gallery,
-                                            imageQuality: 80,
-                                            maxWidth: 1000,
-                                          );
-
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          if (image != null) {
-                                            setSheetState(() {
-                                              photoPath = image.path;
-                                            });
-                                          }
-                                        },
-                                        child: Container(
-                                          width: 90,
-                                          height: 90,
-                                          decoration: const BoxDecoration(
-                                            color: lavender,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: photoPath == null
-                                              ? const Icon(
-                                                  Icons.add,
-                                                  color: purple,
-                                                  size: 30,
-                                                )
-                                              : Image.file(
-                                                  File(photoPath!),
-                                                  fit: BoxFit.cover,
-                                                ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                      GestureDetector(
-                                        onTap: () async {
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          final picker = ImagePicker();
-                                          final image = await picker.pickImage(
-                                            source: ImageSource.gallery,
-                                            imageQuality: 80,
-                                            maxWidth: 1000,
-                                          );
-
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          if (image != null) {
-                                            setSheetState(() {
-                                              photoPath = image.path;
-                                            });
-                                          }
-                                        },
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 7,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: lavender,
-                                            borderRadius: BorderRadius.circular(
-                                              10,
-                                            ),
-                                          ),
-                                          child: const Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                Icons.camera_alt_outlined,
-                                                color: purple,
-                                                size: 14,
-                                              ),
-                                              SizedBox(width: 5),
-                                              Text(
-                                                'Add photo',
-                                                style: TextStyle(
-                                                  color: purple,
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                // Person photos
+                                _buildPhotoSelection(
+                                  context: context,
+                                  setSheetState: setSheetState,
+                                  selectedPhotos: selectedPhotos,
+                                  isPickingPhotos: isPickingPhotos,
+                                  onPickingChanged: (value) {
+                                    setSheetState(() {
+                                      isPickingPhotos = value;
+                                    });
+                                  },
                                 ),
 
                                 const SizedBox(height: 18),
@@ -802,6 +670,25 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                         return;
                                       }
 
+                                      if (isPickingPhotos ||
+                                          FamiliarPersonPhotoPicker.isPicking) {
+                                        showMessage(
+                                          context,
+                                          'Please wait until photo selection is complete.',
+                                        );
+                                        return;
+                                      }
+
+                                      final photoError =
+                                          FamiliarPersonPhotoPicker.validatePhotoCount(
+                                            selectedPhotos.length,
+                                          );
+
+                                      if (photoError != null) {
+                                        showMessage(context, photoError);
+                                        return;
+                                      }
+
                                       showMessage(
                                         context,
                                         'Saving familiar people is not available yet.',
@@ -877,7 +764,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
     final gender = person['gender'];
 
     selectedGender = gender == 'Male' || gender == 'Female' ? gender : null;
-    String? photoPath = person['photo'];
+    final List<FamiliarPersonPhoto> selectedPhotos = [];
+    bool isPickingPhotos = false;
 
     final formKey = GlobalKey<FormState>();
 
@@ -947,80 +835,17 @@ class _PeopleScreenState extends State<PeopleScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                // Person photo
-                                Center(
-                                  child: Column(
-                                    children: [
-                                      GestureDetector(
-                                        onTap: () async {
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          final picker = ImagePicker();
-                                          final image = await picker.pickImage(
-                                            source: ImageSource.gallery,
-                                            imageQuality: 80,
-                                            maxWidth: 1000,
-                                          );
-
-                                          if (!mounted || !context.mounted) {
-                                            return;
-                                          }
-                                          if (!_isPeopleSessionValid ||
-                                              !_canManagePeople) {
-                                            showMessage(
-                                              context,
-                                              'Access denied.',
-                                            );
-                                            return;
-                                          }
-
-                                          if (image != null) {
-                                            setSheetState(() {
-                                              photoPath = image.path;
-                                            });
-                                          }
-                                        },
-                                        child: Container(
-                                          width: 90,
-                                          height: 90,
-                                          clipBehavior: Clip.antiAlias,
-                                          decoration: const BoxDecoration(
-                                            color: lavender,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child:
-                                              photoPath != null &&
-                                                  photoPath!.isNotEmpty
-                                              ? Image.file(
-                                                  File(photoPath!),
-                                                  fit: BoxFit.cover,
-                                                )
-                                              : Center(
-                                                  child: Text(
-                                                    person['initials'] ?? '',
-                                                    style: const TextStyle(
-                                                      color: purple,
-                                                      fontSize: 22,
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                    ),
-                                                  ),
-                                                ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                    ],
-                                  ),
+                                // Person photos
+                                _buildPhotoSelection(
+                                  context: context,
+                                  setSheetState: setSheetState,
+                                  selectedPhotos: selectedPhotos,
+                                  isPickingPhotos: isPickingPhotos,
+                                  onPickingChanged: (value) {
+                                    setSheetState(() {
+                                      isPickingPhotos = value;
+                                    });
+                                  },
                                 ),
 
                                 const SizedBox(height: 12),
@@ -1145,6 +970,15 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                         return;
                                       }
 
+                                      if (isPickingPhotos ||
+                                          FamiliarPersonPhotoPicker.isPicking) {
+                                        showMessage(
+                                          context,
+                                          'Please wait until photo selection is complete.',
+                                        );
+                                        return;
+                                      }
+
                                       showMessage(
                                         context,
                                         'Updating familiar people is not available yet.',
@@ -1187,6 +1021,16 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                           return;
                                         }
 
+                                        if (isPickingPhotos ||
+                                            FamiliarPersonPhotoPicker
+                                                .isPicking) {
+                                          showMessage(
+                                            context,
+                                            'Please wait until photo selection is complete.',
+                                          );
+                                          return;
+                                        }
+
                                         showMessage(
                                           context,
                                           'Deleting familiar people is not available yet.',
@@ -1223,6 +1067,422 @@ class _PeopleScreenState extends State<PeopleScreen> {
           },
         );
       },
+    );
+  }
+
+  void _removeSelectedPhoto({
+    required BuildContext context,
+    required StateSetter setSheetState,
+    required List<FamiliarPersonPhoto> selectedPhotos,
+    required FamiliarPersonPhoto photo,
+  }) {
+    if (!mounted || !context.mounted) return;
+    if (FamiliarPersonPhotoPicker.isPicking) return;
+    if (!_isPeopleSessionValid || !_canManagePeople) {
+      showMessage(context, 'Access denied.');
+      return;
+    }
+
+    setSheetState(() {
+      selectedPhotos.remove(photo);
+    });
+  }
+
+  Future<void> _replaceSelectedPhoto({
+    required BuildContext context,
+    required StateSetter setSheetState,
+    required List<FamiliarPersonPhoto> selectedPhotos,
+    required FamiliarPersonPhoto photo,
+    required ValueChanged<bool> onPickingChanged,
+  }) async {
+    if (!mounted || !context.mounted) return;
+
+    if (!_isPeopleSessionValid || !_canManagePeople) {
+      showMessage(context, 'Access denied.');
+      return;
+    }
+
+    if (FamiliarPersonPhotoPicker.isPicking) return;
+
+    if (!selectedPhotos.contains(photo)) return;
+
+    onPickingChanged(true);
+
+    try {
+      final replacement = await FamiliarPersonPhotoPicker.pickPhotos(
+        currentCount: FamiliarPersonPhotoPicker.maxPhotos - 1,
+      );
+
+      if (!mounted || !context.mounted) return;
+
+      if (!_isPeopleSessionValid || !_canManagePeople) {
+        showMessage(context, 'Access denied.');
+        return;
+      }
+
+      if (replacement.isEmpty) return;
+
+      final index = selectedPhotos.indexOf(photo);
+
+      if (index == -1) return;
+
+      setSheetState(() {
+        selectedPhotos[index] = replacement.first;
+      });
+    } on PhotoSelectionException catch (error) {
+      if (mounted &&
+          context.mounted &&
+          _isPeopleSessionValid &&
+          _canManagePeople) {
+        showMessage(context, error.message);
+      }
+    } catch (_) {
+      if (mounted &&
+          context.mounted &&
+          _isPeopleSessionValid &&
+          _canManagePeople) {
+        showMessage(context, 'Unable to replace photo. Please try again.');
+      }
+    } finally {
+      if (mounted && context.mounted) {
+        onPickingChanged(false);
+      }
+    }
+  }
+
+  Future<void> _showPhotoPreview(
+    BuildContext context,
+    FamiliarPersonPhoto photo,
+  ) async {
+    if (!mounted || !context.mounted) return;
+    if (FamiliarPersonPhotoPicker.isPicking) return;
+    if (!_isPeopleSessionValid || !_canManagePeople) {
+      showMessage(context, 'Access denied.');
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        if (!_isPeopleSessionValid || !_canManagePeople) {
+          return const AlertDialog(content: Text('Access denied.'));
+        }
+
+        return Dialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Photo preview',
+                        style: TextStyle(
+                          color: darkPurple,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                      },
+                      icon: const Icon(Icons.close, color: purple),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: MediaQuery.of(dialogContext).size.height * 0.45,
+                  width: double.infinity,
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 4,
+                    child: Image.memory(
+                      photo.bytes,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) {
+                        return const Center(
+                          child: Text(
+                            'Unable to display this photo.',
+                            style: TextStyle(color: subtitle),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Make sure the face is clear and visible.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: subtitle, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPhotoSelection({
+    required BuildContext context,
+    required StateSetter setSheetState,
+    required List<FamiliarPersonPhoto> selectedPhotos,
+    required bool isPickingPhotos,
+    required ValueChanged<bool> onPickingChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _addPersonLabel('Person photos *'),
+
+        const SizedBox(height: 8),
+
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Add 1–3 photos',
+              style: TextStyle(color: subtitle, fontSize: 12),
+            ),
+            Text(
+              '${selectedPhotos.length}/${FamiliarPersonPhotoPicker.maxPhotos} photos',
+              style: const TextStyle(
+                color: purple,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 12),
+
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            ...selectedPhotos.map(
+              (photo) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: isPickingPhotos
+                            ? null
+                            : () => _showPhotoPreview(context, photo),
+                        child: Container(
+                          width: 90,
+                          height: 90,
+                          clipBehavior: Clip.antiAlias,
+                          decoration: BoxDecoration(
+                            color: lavender,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.memory(
+                                photo.bytes,
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, error, stackTrace) {
+                                  return const Center(
+                                    child: Icon(
+                                      Icons.broken_image_outlined,
+                                      color: purple,
+                                    ),
+                                  );
+                                },
+                              ),
+                              const Positioned(
+                                bottom: 5,
+                                right: 5,
+                                child: CircleAvatar(
+                                  radius: 12,
+                                  backgroundColor: Colors.black54,
+                                  child: Icon(
+                                    Icons.zoom_in,
+                                    color: Colors.white,
+                                    size: 16,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Material(
+                          color: Colors.black54,
+                          shape: const CircleBorder(),
+                          child: IconButton(
+                            tooltip: 'Remove photo',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            icon: const Icon(
+                              Icons.close,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                            onPressed: isPickingPhotos
+                                ? null
+                                : () => _removeSelectedPhoto(
+                                    context: context,
+                                    setSheetState: setSheetState,
+                                    selectedPhotos: selectedPhotos,
+                                    photo: photo,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  TextButton(
+                    onPressed: isPickingPhotos
+                        ? null
+                        : () => _replaceSelectedPhoto(
+                            context: context,
+                            setSheetState: setSheetState,
+                            selectedPhotos: selectedPhotos,
+                            photo: photo,
+                            onPickingChanged: onPickingChanged,
+                          ),
+                    child: const Text(
+                      'Replace',
+                      style: TextStyle(
+                        color: purple,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            if (selectedPhotos.length < FamiliarPersonPhotoPicker.maxPhotos)
+              InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: isPickingPhotos
+                    ? null
+                    : () async {
+                        if (!mounted || !context.mounted) {
+                          return;
+                        }
+
+                        if (!_isPeopleSessionValid || !_canManagePeople) {
+                          showMessage(context, 'Access denied.');
+                          return;
+                        }
+                        if (FamiliarPersonPhotoPicker.isPicking) return;
+                        onPickingChanged(true);
+
+                        try {
+                          final photos =
+                              await FamiliarPersonPhotoPicker.pickPhotos(
+                                currentCount: selectedPhotos.length,
+                              );
+
+                          if (!mounted || !context.mounted) {
+                            return;
+                          }
+
+                          if (!_isPeopleSessionValid || !_canManagePeople) {
+                            showMessage(context, 'Access denied.');
+                            return;
+                          }
+
+                          setSheetState(() {
+                            selectedPhotos.addAll(photos);
+                          });
+                        } on PhotoSelectionException catch (error) {
+                          if (mounted &&
+                              context.mounted &&
+                              _isPeopleSessionValid &&
+                              _canManagePeople) {
+                            showMessage(context, error.message);
+                          }
+                        } catch (_) {
+                          if (mounted &&
+                              context.mounted &&
+                              _isPeopleSessionValid &&
+                              _canManagePeople) {
+                            showMessage(
+                              context,
+                              'Unable to select photos. Please try again.',
+                            );
+                          }
+                        } finally {
+                          if (mounted && context.mounted) {
+                            onPickingChanged(false);
+                          }
+                        }
+                      },
+                child: Container(
+                  width: 90,
+                  height: 90,
+                  decoration: BoxDecoration(
+                    color: lavender,
+                    border: Border.all(color: borderColor),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (isPickingPhotos)
+                        const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(
+                            color: purple,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.add_a_photo_outlined,
+                          color: purple,
+                          size: 25,
+                        ),
+                      const SizedBox(height: 6),
+                      Text(
+                        isPickingPhotos ? 'Loading...' : 'Add photos',
+                        style: const TextStyle(
+                          color: purple,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+
+        const SizedBox(height: 8),
+
+        const Text(
+          'Add clear photos of the same person for face recognition.',
+          style: TextStyle(color: subtitle, fontSize: 11, height: 1.4),
+        ),
+      ],
     );
   }
 
