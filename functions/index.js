@@ -19,10 +19,6 @@ exports.healthCheck = onRequest((req, res) => {
 });
 
 exports.registrationHealthCheck = onCall(() => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError("failed-precondition", "Local testing only.");
-  }
-
   return {
     authInitialized: Boolean(getAuth()),
     firestoreInitialized: Boolean(getFirestore()),

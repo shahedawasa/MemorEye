@@ -15,11 +15,15 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+
+import 'firebase_options.dart';
 
 import 'legacy_auth_cleanup.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
   await LegacyAuthCleanup.run();
   debugPrint('Legacy authentication cleanup completed');
 
@@ -28,30 +32,40 @@ Future<void> main() async {
     defaultValue: true,
   );
 
-  if (!useEmulators) {
-    throw StateError('Production Firebase is disabled during development.');
+  if (useEmulators) {
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: 'demo-api-key',
+        appId: '1:123456789:web:memoreye',
+        messagingSenderId: '123456789',
+        projectId: 'demo-memoreye',
+        storageBucket: 'demo-memoreye.appspot.com',
+      ),
+    );
+
+    await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
+
+    FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8080);
+
+    await FirebaseStorage.instance.useStorageEmulator('127.0.0.1', 9199);
+
+    FirebaseFunctions.instanceFor(region: 'us-central1')
+        .useFunctionsEmulator('127.0.0.1', 5001);
+  } else {
+    final options = DefaultFirebaseOptions.currentPlatform;
+
+    if (options.projectId != 'memoreye-a2047') {
+      throw StateError('Unexpected Firebase project.');
+    }
+
+    await Firebase.initializeApp(options: options);
   }
 
-  await Firebase.initializeApp(
-    options: const FirebaseOptions(
-      apiKey: 'demo-api-key',
-      appId: '1:123456789:web:memoreye',
-      messagingSenderId: '123456789',
-      projectId: 'demo-memoreye',
-    ),
-  );
-
-  await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
-
-  FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8080);
-
-  FirebaseFunctions.instanceFor(region: 'us-central1')
-      .useFunctionsEmulator('127.0.0.1', 5001);
-
   debugPrint('==============================');
-  debugPrint('MemorEye: DEVELOPMENT MODE');
+  debugPrint(
+    useEmulators ? 'MemorEye: EMULATOR MODE' : 'MemorEye: PRODUCTION MODE',
+  );
   debugPrint('Firebase project: ${Firebase.app().options.projectId}');
-  debugPrint('Firebase Emulators configured');
   debugPrint('==============================');
 
   await LanguageService.loadLanguage();
