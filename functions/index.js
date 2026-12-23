@@ -1,7 +1,10 @@
 const {setGlobalOptions} = require("firebase-functions/v2");
 const {onRequest, onCall, HttpsError} =
   require("firebase-functions/v2/https");
-const {initializeApp} = require("firebase-admin/app");
+const {initializeApp, getApp} = require("firebase-admin/app");
+const {uploadPatientPhoto} = require("./patientPhoto");
+const {getPatientProfilePhoto} =
+  require("./patientPhotoAccess");
 const {getAuth} = require("firebase-admin/auth");
 const {getFirestore, FieldValue, Timestamp} =
   require("firebase-admin/firestore");
@@ -10,6 +13,7 @@ const crypto = require("node:crypto");
 initializeApp();
 
 setGlobalOptions({maxInstances: 10});
+exports.getPatientProfilePhoto = getPatientProfilePhoto;
 
 exports.healthCheck = onRequest((req, res) => {
   res.status(200).json({
@@ -176,11 +180,30 @@ exports.registerPrimaryCaregiver = onCall(async (request) => {
   };
 });
 
-exports.completePatientProfile = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
+exports.completePatientProfile = onCall({
+  memory: "1GiB",
+  concurrency: 1,
+  maxInstances: 3,
+  timeoutSeconds: 120,
+}, async (request) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIRESTORE_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIRESTORE_EMULATOR_HOST
+    ))
+  ) {
     throw new HttpsError(
         "failed-precondition",
-        "Local testing only.",
+        "Unexpected Firebase environment.",
     );
   }
 
@@ -190,6 +213,7 @@ exports.completePatientProfile = onCall(async (request) => {
         "Authentication is required.",
     );
   }
+
 
   const {
     fullName,
@@ -202,7 +226,16 @@ exports.completePatientProfile = onCall(async (request) => {
     preferredLanguage,
     relationshipToPatient,
     emergencyContact,
+    photoBase64,
   } = request.data || {};
+
+  if (!isEmulator &&
+    (typeof photoBase64 !== "string" || !photoBase64)) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Patient photo is required.",
+    );
+  }
 
   const requiredFields = [
     fullName,
@@ -304,7 +337,59 @@ exports.completePatientProfile = onCall(async (request) => {
   const db = getFirestore();
   const uid = request.auth.uid;
   const userRef = db.collection("users").doc(uid);
+  const pendingUser = (await userRef.get()).data();
 
+  if (
+    !pendingUser ||
+  pendingUser.role !== "caregiver" ||
+  pendingUser.isActive !== true ||
+  pendingUser.profileCompleted !== false ||
+  typeof pendingUser.patientId !== "string" ||
+  !pendingUser.patientId.trim() ||
+  pendingUser.patientId.includes("/")
+  ) {
+    throw new HttpsError(
+        "permission-denied",
+        "Invalid caregiver account.",
+    );
+  }
+
+  const expectedPatientId = pendingUser.patientId;
+
+  const pendingPatientRef = db.collection("patients")
+      .doc(expectedPatientId);
+
+  const pendingAssignmentRef = pendingPatientRef
+      .collection("caregiverAssignments")
+      .doc(uid);
+
+  const [pendingPatient, pendingAssignment] = await db.getAll(
+      pendingPatientRef,
+      pendingAssignmentRef,
+  );
+
+  if (
+    !pendingPatient.exists ||
+  pendingPatient.data().isActive !== true ||
+  pendingPatient.data().primaryCaregiverUid !== uid ||
+  !pendingAssignment.exists ||
+  pendingAssignment.data().caregiverId !== uid ||
+  pendingAssignment.data().role !== "primary" ||
+  pendingAssignment.data().isActive !== true
+  ) {
+    throw new HttpsError(
+        "permission-denied",
+        "Patient access is not authorized.",
+    );
+  }
+
+  const uploadedPhoto = isEmulator && photoBase64 == null ?
+  null :
+  await uploadPatientPhoto(expectedPatientId, photoBase64);
+
+  const profilePhotoPath = uploadedPhoto ?
+  uploadedPhoto.path : null;
+  let commitMayHaveStarted = false;
   const patientId = await db.runTransaction(async (transaction) => {
     const user = await transaction.get(userRef);
 
@@ -329,7 +414,10 @@ exports.completePatientProfile = onCall(async (request) => {
       );
     }
 
-    if (userData.profileCompleted !== false) {
+    if (
+      userData.profileCompleted !== false ||
+  userData.patientId !== expectedPatientId
+    ) {
       throw new HttpsError(
           "failed-precondition",
           "Patient profile is not pending completion.",
@@ -363,10 +451,22 @@ exports.completePatientProfile = onCall(async (request) => {
 
     const timestamp = FieldValue.serverTimestamp();
     const sharedDataRef = patientRef.collection("sharedData");
+    const existingLocation = await transaction.get(
+        sharedDataRef.doc("location"),
+    );
+    if (!existingLocation.exists) {
+      transaction.set(sharedDataRef.doc("location"), {
+        latitude: null,
+        longitude: null,
+        locationSource: "unknown",
+        locationUpdatedAt: null,
+        updatedAt: timestamp,
+      });
+    }
 
     transaction.set(sharedDataRef.doc("profile"), {
       fullName: fullName.trim(),
-      profilePhotoPath: null,
+      profilePhotoPath: profilePhotoPath,
       updatedAt: timestamp,
     });
 
@@ -386,15 +486,9 @@ exports.completePatientProfile = onCall(async (request) => {
       updatedAt: timestamp,
     });
 
-    transaction.set(sharedDataRef.doc("location"), {
-      latitude: null,
-      longitude: null,
-      locationSource: "unknown",
-      locationUpdatedAt: null,
-      updatedAt: timestamp,
-    });
 
     transaction.update(patientRef, {
+      profilePhotoPath: profilePhotoPath,
       fullName: fullName.trim(),
       dateOfBirth: Timestamp.fromDate(birthDate),
       gender: gender.trim(),
@@ -421,7 +515,19 @@ exports.completePatientProfile = onCall(async (request) => {
       updatedAt: timestamp,
     });
 
+    commitMayHaveStarted = true;
+
     return patientRef.id;
+  }).catch(async (error) => {
+    if (uploadedPhoto && !commitMayHaveStarted) {
+      await uploadedPhoto.discard();
+    } else if (uploadedPhoto) {
+      console.warn("Patient photo requires reconciliation.", {
+        photoPath: uploadedPhoto.path,
+      });
+    }
+
+    throw error;
   });
 
   return {

@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
 
 class FamiliarPersonPhoto {
   final String name;
@@ -48,18 +49,31 @@ class FamiliarPersonPhotoPicker {
   }
 
   static Future<void> _validateImage(Uint8List bytes) async {
-    ui.ImmutableBuffer? buffer;
-    ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
     ui.Image? decodedImage;
 
     try {
-      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final decoder = img.findDecoderForData(bytes);
 
-      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      if (decoder == null ||
+          (decoder is! img.JpegDecoder &&
+              decoder is! img.PngDecoder &&
+              decoder is! img.WebPDecoder)) {
+        throw const PhotoSelectionException(
+          'Please select a JPG, PNG, or WebP image.',
+        );
+      }
 
-      final width = descriptor.width;
-      final height = descriptor.height;
+      final info = decoder.startDecode(bytes);
+
+      if (info == null) {
+        throw const PhotoSelectionException(
+          'Unable to read image information.',
+        );
+      }
+
+      final width = info.width;
+      final height = info.height;
 
       if (width <= 0 || height <= 0) {
         throw const PhotoSelectionException('Invalid image dimensions.');
@@ -71,8 +85,16 @@ class FamiliarPersonPhotoPicker {
         throw const PhotoSelectionException('Image resolution is too large.');
       }
 
-      codec = await descriptor.instantiateCodec(
+      if (decoder.numFrames() != 1) {
+        throw const PhotoSelectionException(
+          'Please select a non-animated image.',
+        );
+      }
+
+      codec = await ui.instantiateImageCodec(
+        bytes,
         targetWidth: width > 256 ? 256 : width,
+        allowUpscaling: false,
       );
 
       if (codec.frameCount != 1) {
@@ -97,9 +119,13 @@ class FamiliarPersonPhotoPicker {
     } finally {
       decodedImage?.dispose();
       codec?.dispose();
-      descriptor?.dispose();
-      buffer?.dispose();
     }
+  }
+
+  static Future<FamiliarPersonPhoto?> pickSinglePhoto() async {
+    final photos = await _pickAvailablePhotos(1);
+
+    return photos.isEmpty ? null : photos.single;
   }
 
   static Future<List<FamiliarPersonPhoto>> pickPhotos({
@@ -109,13 +135,17 @@ class FamiliarPersonPhotoPicker {
       throw ArgumentError('Invalid photo count.');
     }
 
+    return _pickAvailablePhotos(maxPhotos - currentCount);
+  }
+
+  static Future<List<FamiliarPersonPhoto>> _pickAvailablePhotos(
+    int remainingSlots,
+  ) async {
     if (_isPicking) {
       throw const PhotoSelectionException(
         'Photo selection is already in progress.',
       );
     }
-
-    final remainingSlots = maxPhotos - currentCount;
 
     if (remainingSlots == 0) {
       return [];

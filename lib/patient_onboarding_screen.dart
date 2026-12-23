@@ -6,6 +6,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'caregiver_session.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
+import 'familiar_person_photo_picker.dart';
 import 'session_service.dart';
 import 'registration_service.dart';
 
@@ -22,6 +23,10 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
 
   static const purple = Color(0xFF6546A6);
   static const darkPurple = Color(0xFF302044);
+  static const bool _useEmulators = bool.fromEnvironment(
+    'USE_FIREBASE_EMULATORS',
+    defaultValue: true,
+  );
 
   final fullNameController = TextEditingController();
   final nationalityController = TextEditingController();
@@ -40,6 +45,8 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
   String? selectedLanguage;
 
   bool isLoading = false;
+  FamiliarPersonPhoto? _selectedPhoto;
+  bool _isPickingPhoto = false;
 
   final genderOptions = <String, String>{'male': 'Male', 'female': 'Female'};
 
@@ -163,6 +170,109 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
     );
   }
 
+  Future<void> _pickPatientPhoto() async {
+    if (isLoading || _isPickingPhoto) {
+      return;
+    }
+
+    setState(() => _isPickingPhoto = true);
+
+    try {
+      final photo = await FamiliarPersonPhotoPicker.pickSinglePhoto();
+
+      if (!mounted || photo == null) {
+        return;
+      }
+
+      setState(() => _selectedPhoto = photo);
+    } on PhotoSelectionException catch (e) {
+      _showMessage(e.message);
+    } catch (_) {
+      _showMessage('Could not select the patient photo.');
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingPhoto = false);
+      }
+    }
+  }
+
+  Widget _patientPhotoSection() {
+    final photo = _selectedPhoto;
+    final disabled = isLoading || _isPickingPhoto;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: const Color(0xFFE5DDF0)),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(40),
+            child: Container(
+              width: 80,
+              height: 80,
+              color: const Color(0xFFF0EAF9),
+              child: photo == null
+                  ? const Icon(Icons.person_outline, color: purple, size: 38)
+                  : Image.memory(photo.bytes, fit: BoxFit.cover),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  photo == null ? 'Add patient photo' : 'Photo selected',
+                  style: const TextStyle(
+                    color: darkPurple,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Choose a clear photo of the patient.',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: disabled ? null : _pickPatientPhoto,
+                  icon: const Icon(Icons.photo_library_outlined, color: purple),
+                  label: Text(
+                    _isPickingPhoto
+                        ? 'Selecting...'
+                        : photo == null
+                        ? 'Choose photo'
+                        : 'Change photo',
+                    style: const TextStyle(color: purple),
+                  ),
+                ),
+                if (photo != null)
+                  TextButton(
+                    onPressed: disabled
+                        ? null
+                        : () {
+                            setState(() {
+                              _selectedPhoto = null;
+                            });
+                          },
+                    child: const Text(
+                      'Remove',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _selectDate() async {
     final date = await showDatePicker(
       context: context,
@@ -222,7 +332,9 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
   }
 
   Future<void> completeRegistration() async {
-    if (isLoading) return;
+    if (isLoading || _isPickingPhoto) {
+      return;
+    }
 
     if (_formKey.currentState?.validate() != true) {
       return;
@@ -274,7 +386,12 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
       }
 
       if (userData['profileCompleted'] == false) {
+        if (!_useEmulators && _selectedPhoto == null) {
+          _showMessage('Please select a patient photo.');
+          return;
+        }
         final result = await RegistrationService.completePatientProfile(
+          photoBytes: _selectedPhoto?.bytes,
           fullName: fullNameController.text.trim(),
           dateOfBirth: formattedDate,
           gender: selectedGender!,
@@ -373,7 +490,7 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
         actions: [
           IconButton(
             tooltip: 'Sign out',
-            onPressed: isLoading ? null : _logout,
+            onPressed: (isLoading || _isPickingPhoto) ? null : _logout,
             icon: const Icon(Icons.logout, color: purple),
           ),
         ],
@@ -400,6 +517,13 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
                   'setting up your MemorEye account.',
                   style: TextStyle(fontSize: 14, color: Colors.grey),
                 ),
+
+                _sectionTitle(
+                  _useEmulators
+                      ? 'Patient Photo (Optional)'
+                      : 'Patient Photo (Required)',
+                ),
+                _patientPhotoSection(),
 
                 _sectionTitle('Personal Information'),
 
@@ -524,7 +648,9 @@ class _PatientOnboardingScreenState extends State<PatientOnboardingScreen> {
                   width: double.infinity,
                   height: 56,
                   child: ElevatedButton(
-                    onPressed: isLoading ? null : completeRegistration,
+                    onPressed: (isLoading || _isPickingPhoto)
+                        ? null
+                        : completeRegistration,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: purple,
                       foregroundColor: Colors.white,

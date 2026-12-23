@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import 'address_picker_screen.dart';
@@ -9,6 +7,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import 'patient_service.dart';
 import 'session_service.dart';
+import 'patient_photo_avatar.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -44,7 +43,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   String? selectedGender;
   String? selectedMaritalStatus;
   String? selectedAlzheimerStage;
-  String? photoPath;
+
   String? selectedPreferredLanguage;
   bool _isSaving = false;
 
@@ -226,12 +225,6 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
         selectedDate = date;
       });
     }
-  }
-
-  Future<void> pickPhoto() async {
-    if (!canEdit) return;
-
-    _message('Photo upload is not available yet.', isError: true);
   }
 
   // Open the actual OpenStreetMap screen.
@@ -431,7 +424,7 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Patient Photo
-                _sectionTitle('Patient Photo', optional: true),
+                _sectionTitle('Patient Photo'),
                 const SizedBox(height: 12),
                 _photoSection(),
 
@@ -703,8 +696,9 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
     );
   }
 
-  // Patient photo section
   Widget _photoSection() {
+    final canViewPhoto = CaregiverSession.canViewPatientProfile;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(15),
@@ -713,86 +707,37 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
         border: Border.all(color: border),
         borderRadius: BorderRadius.circular(18),
       ),
-
       child: Row(
         children: [
-          Container(
-            width: 66,
-            height: 66,
-            decoration: const BoxDecoration(
-              color: lavender,
-              shape: BoxShape.circle,
-            ),
-            clipBehavior: Clip.antiAlias,
-
-            child: photoPath == null
-                ? const Icon(Icons.person_outline, color: purple, size: 35)
-                : Image.file(File(photoPath!), fit: BoxFit.cover),
+          PatientPhotoAvatar(
+            patientId: CaregiverSession.patientId,
+            sessionUid: CaregiverSession.caregiverId,
+            allowed: canViewPhoto,
+            size: 66,
+            backgroundColor: lavender,
+            iconColor: purple,
+            fallbackIcon: Icons.person_outline,
           ),
-
           const SizedBox(width: 14),
-
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  photoPath == null ? 'Add patient photo' : 'Photo selected',
+                  canViewPhoto ? 'Patient photo' : 'Photo access restricted',
                   style: const TextStyle(
                     color: darkPurple,
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
                   ),
                 ),
-
-                const SizedBox(height: 5),
-
-                const Text(
-                  'Photo upload will be available after storage integration.',
-                  style: TextStyle(color: muted, fontSize: 10),
-                ),
-
-                const SizedBox(height: 8),
-
-                if (isPrimary)
-                  Row(
-                    children: [
-                      GestureDetector(
-                        onTap: pickPhoto,
-                        child: const Text(
-                          'Choose photo',
-                          style: TextStyle(
-                            color: purple,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      if (photoPath != null) ...[
-                        const SizedBox(width: 14),
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              photoPath = null;
-                            });
-                          },
-                          child: const Text(
-                            'Remove',
-                            style: TextStyle(
-                              color: red,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  )
-                else
+                if (isPrimary) ...[
+                  const SizedBox(height: 5),
                   const Text(
-                    'Patient photo',
-                    style: TextStyle(color: muted, fontSize: 11),
+                    'Photo changes are not available yet.',
+                    style: TextStyle(color: muted, fontSize: 10),
                   ),
+                ],
               ],
             ),
           ),

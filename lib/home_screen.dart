@@ -7,6 +7,7 @@ import 'location_screen.dart';
 import 'settings_screen.dart';
 import 'people_screen.dart';
 import 'caregiver_info_screen.dart';
+import 'patient_photo_avatar.dart';
 
 import 'caregiver_session.dart' as session;
 
@@ -350,14 +351,13 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Row(
             children: [
-              Container(
-                width: 58,
-                height: 58,
-                decoration: const BoxDecoration(
-                  color: lavender,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.person, color: purple, size: 35),
+              PatientPhotoAvatar(
+                patientId: session.CaregiverSession.patientId,
+                sessionUid: session.CaregiverSession.caregiverId,
+                allowed: session.CaregiverSession.canViewPatientProfile,
+                size: 58,
+                backgroundColor: lavender,
+                iconColor: purple,
               ),
               const SizedBox(width: 13),
               Expanded(

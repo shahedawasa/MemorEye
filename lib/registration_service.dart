@@ -1,5 +1,8 @@
 import 'package:cloud_functions/cloud_functions.dart';
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 class RegistrationService {
   static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(
     region: 'us-central1',
@@ -11,7 +14,10 @@ class RegistrationService {
     required String deviceId,
     required String activationCode,
   }) async {
-    final callable = _functions.httpsCallable('registerPrimaryCaregiver');
+    final callable = _functions.httpsCallable(
+      'completePatientProfile',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 150)),
+    );
 
     final result = await callable.call({
       'fullName': fullName.trim(),
@@ -52,6 +58,7 @@ class RegistrationService {
     required String emergencyContactRelationship,
     String? nationality,
     String? maritalStatus,
+    Uint8List? photoBytes,
   }) async {
     final callable = _functions.httpsCallable('completePatientProfile');
 
@@ -65,6 +72,7 @@ class RegistrationService {
       'alzheimerStage': alzheimerStage,
       'preferredLanguage': preferredLanguage,
       'relationshipToPatient': relationshipToPatient.trim(),
+      'photoBase64': photoBytes == null ? null : base64Encode(photoBytes),
       'emergencyContact': {
         'name': emergencyContactName.trim(),
         'phone': emergencyContactPhone.trim(),
