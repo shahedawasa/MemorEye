@@ -367,6 +367,509 @@ async function main() {
   assert.equal(inactivePatient.body.error?.status, "PERMISSION_DENIED");
 
   console.log("PASS: Inactive patient photo access denied");
+  // Test 8: Familiar person creation
+
+  // Restore active test accounts after previous security tests.
+  await patientRef.update({ isActive: true });
+  await familyUserRef.update({ isActive: true });
+
+  await familyRef.update({
+    isActive: true,
+    "permissions.viewPeople": true,
+  });
+
+  const peopleRef = patientRef.collection("familiarPersons");
+
+  const personId = peopleRef.doc().id;
+  const personRef = peopleRef.doc(personId);
+
+  const secondImage = await sharp({
+    create: {
+      width: 100,
+      height: 100,
+      channels: 3,
+      background: "#FFFFFF",
+    },
+  })
+    .png()
+    .toBuffer();
+
+  const personPayload = {
+    patientId,
+    personId,
+    fullName: "Test Familiar Person",
+    relationshipType: "Son",
+    gender: "male",
+    memoryCue: "We used to walk together.",
+    photoConsentAttested: true,
+    photoBase64List: [image.toString("base64"), secondImage.toString("base64")],
+  };
+
+  const createPerson = (data, authToken) =>
+    callFunction(data, authToken, "createFamiliarPerson");
+
+  // 1. Unauthenticated request
+  const anonymousPerson = await createPerson(personPayload, null);
+
+  assert.equal(anonymousPerson.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated person creation denied");
+
+  // 2. Family member cannot create people
+  const familyCreation = await createPerson(personPayload, familyToken);
+
+  assert.equal(familyCreation.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family person creation denied");
+
+  // 3. Cross-patient creation
+  const crossPatientCreation = await createPerson(
+    {
+      ...personPayload,
+      patientId: otherPatientId,
+    },
+    token,
+  );
+
+  assert.equal(crossPatientCreation.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Cross-patient creation denied");
+
+  // 4. Missing consent confirmation
+  const missingConsent = await createPerson(
+    {
+      ...personPayload,
+      photoConsentAttested: false,
+    },
+    token,
+  );
+
+  assert.equal(missingConsent.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Missing consent confirmation rejected");
+
+  // 5. Invalid number of photos
+  for (const invalidPhotos of [[], Array(4).fill(image.toString("base64"))]) {
+    const invalidCount = await createPerson(
+      {
+        ...personPayload,
+        photoBase64List: invalidPhotos,
+      },
+      token,
+    );
+
+    assert.equal(invalidCount.body.error?.status, "INVALID_ARGUMENT");
+  }
+
+  console.log("PASS: Invalid photo count rejected");
+
+  // 6. Invalid image
+  const invalidPersonImage = await createPerson(
+    {
+      ...personPayload,
+      photoBase64List: [
+        image.toString("base64"),
+        Buffer.from("invalid image").toString("base64"),
+      ],
+    },
+    token,
+  );
+
+  assert.equal(invalidPersonImage.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Invalid familiar person image rejected");
+
+  // 7. Duplicate photos
+  const duplicatePhotos = await createPerson(
+    {
+      ...personPayload,
+      photoBase64List: [image.toString("base64"), image.toString("base64")],
+    },
+    token,
+  );
+
+  assert.equal(duplicatePhotos.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Duplicate photos rejected");
+
+  // Verify that failed requests created no documents or files.
+  assert.equal((await personRef.get()).exists, false);
+
+  const photoPrefix = `patients/${patientId}/familiarPersons/${personId}/`;
+
+  const [beforeFiles] = await bucket.getFiles({
+    prefix: photoPrefix,
+  });
+
+  assert.equal(beforeFiles.length, 0);
+
+  console.log("PASS: Failed requests left no files or documents");
+
+  // 8. Successful creation
+  const personCreation = await createPerson(personPayload, token);
+
+  assert.equal(personCreation.ok, true, JSON.stringify(personCreation.body));
+
+  assert.equal(personCreation.body.result.success, true);
+
+  const createdPerson = (await personRef.get()).data();
+
+  assert.equal(createdPerson.fullName, personPayload.fullName);
+  assert.equal(createdPerson.isActive, true);
+  assert.equal(createdPerson.createdByUid, uid);
+  assert.equal(createdPerson.consentStatus, "pending");
+  assert.equal(createdPerson.enrollmentStatus, "notEnrolled");
+  assert.equal(createdPerson.photoStorageConsentAttested, true);
+  assert.equal(createdPerson.photoPaths.length, 2);
+
+  for (const photoPath of createdPerson.photoPaths) {
+    assert.ok(photoPath.startsWith(photoPrefix));
+
+    const [metadata] = await bucket.file(photoPath).getMetadata();
+
+    assert.equal(metadata.contentType, "image/jpeg");
+    assert.ok(Number(metadata.size) > 0);
+  }
+
+  console.log("PASS: Familiar person created successfully");
+  console.log("PASS: Both familiar person photos uploaded");
+  console.log("PASS: Consent and enrollment states preserved");
+
+  // 9. Safe retry with same ID
+  const retryPerson = await createPerson(personPayload, token);
+
+  assert.equal(retryPerson.ok, true);
+  assert.equal(retryPerson.body.result.alreadyCreated, true);
+
+  const [afterFiles] = await bucket.getFiles({
+    prefix: photoPrefix,
+  });
+
+  assert.equal(afterFiles.length, 2);
+
+  console.log("PASS: Duplicate creation and upload prevented");
+  // Test 9: Familiar person photo retrieval
+
+  const readPersonPhoto = (authToken, index = 0, targetPatientId = patientId) =>
+    callFunction(
+      {
+        patientId: targetPatientId,
+        personId,
+        photoIndex: index,
+      },
+      authToken,
+      "getFamiliarPersonPhoto",
+    );
+
+  // Unauthenticated access
+  const anonymousPersonPhoto = await readPersonPhoto(null);
+
+  assert.equal(anonymousPersonPhoto.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated familiar photo access denied");
+
+  // Authorized caregiver: verify both photos
+  for (let index = 0; index < 2; index++) {
+    const result = await readPersonPhoto(token, index);
+
+    assert.equal(result.ok, true);
+
+    const [storedBytes] = await bucket
+      .file(createdPerson.photoPaths[index])
+      .download();
+
+    assert.deepEqual(
+      Buffer.from(result.body.result.photoBase64, "base64"),
+      storedBytes,
+    );
+  }
+
+  console.log("PASS: Caregiver retrieved both familiar photos");
+
+  // Authorized family member
+  const authorizedFamilyPhoto = await readPersonPhoto(familyToken);
+
+  assert.equal(authorizedFamilyPhoto.ok, true);
+  assert.ok(authorizedFamilyPhoto.body.result.photoBase64);
+
+  console.log("PASS: Authorized family familiar photo access");
+
+  // Family without viewPeople permission
+  await familyRef.update({
+    "permissions.viewPeople": false,
+  });
+
+  const deniedFamilyPhoto = await readPersonPhoto(familyToken);
+
+  assert.equal(deniedFamilyPhoto.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family without viewPeople denied");
+
+  await familyRef.update({
+    "permissions.viewPeople": true,
+  });
+
+  // Cross-patient access
+  const crossPatientPhoto = await readPersonPhoto(token, 0, otherPatientId);
+
+  assert.equal(crossPatientPhoto.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Cross-patient familiar photo access denied");
+
+  // Invalid photo index
+  const invalidIndex = await readPersonPhoto(token, 4);
+
+  assert.equal(invalidIndex.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Invalid photo index rejected");
+
+  // Photo does not exist at requested index
+  const missingPhoto = await readPersonPhoto(token, 2);
+
+  assert.equal(missingPhoto.ok, true);
+  assert.equal(missingPhoto.body.result.photoBase64, null);
+
+  console.log("PASS: Missing photo handled");
+
+  // Inactive familiar person
+  await personRef.update({ isActive: false });
+
+  const inactivePersonPhoto = await readPersonPhoto(token);
+
+  assert.equal(inactivePersonPhoto.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Inactive familiar person photo access denied");
+
+  await personRef.update({ isActive: true });
+
+  // Missing storage consent confirmation
+  await personRef.update({
+    photoStorageConsentAttested: false,
+  });
+
+  const noConsentPhoto = await readPersonPhoto(token);
+
+  assert.equal(noConsentPhoto.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Familiar photo without consent denied");
+
+  await personRef.update({
+    photoStorageConsentAttested: true,
+  });
+
+  // Invalid stored Storage path
+  await personRef.update({
+    photoPaths: [patient.profilePhotoPath],
+  });
+
+  const invalidPhotoPath = await readPersonPhoto(token);
+
+  assert.equal(invalidPhotoPath.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Invalid Storage path rejected");
+
+  // Restore original photo paths
+  await personRef.update({
+    photoPaths: createdPerson.photoPaths,
+  });
+  // Test 10: Familiar person update
+
+  const updatePayload = {
+    patientId,
+    personId,
+    fullName: "Updated Familiar Person",
+    relationshipType: "Son",
+    gender: "male",
+    memoryCue: "Updated memory story.",
+    expectedRevision: 0,
+  };
+
+  const updatePerson = (data, authToken) =>
+    callFunction(data, authToken, "updateFamiliarPerson");
+
+  // 1. Unauthenticated update
+  const anonymousUpdate = await updatePerson(updatePayload, null);
+
+  assert.equal(anonymousUpdate.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated person update denied");
+
+  // 2. Family member update
+  const familyUpdate = await updatePerson(updatePayload, familyToken);
+
+  assert.equal(familyUpdate.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family person update denied");
+
+  // 3. Cross-patient update
+  const crossPatientUpdate = await updatePerson(
+    {
+      ...updatePayload,
+      patientId: otherPatientId,
+    },
+    token,
+  );
+
+  assert.equal(crossPatientUpdate.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Cross-patient update denied");
+
+  // 4. Metadata-only update
+  const metadataUpdate = await updatePerson(updatePayload, token);
+
+  assert.equal(metadataUpdate.ok, true, JSON.stringify(metadataUpdate.body));
+
+  assert.equal(metadataUpdate.body.result.revision, 1);
+  assert.equal(metadataUpdate.body.result.photosReplaced, false);
+
+  const updatedPerson = (await personRef.get()).data();
+
+  assert.equal(updatedPerson.fullName, updatePayload.fullName);
+  assert.equal(updatedPerson.memoryCue, updatePayload.memoryCue);
+  assert.equal(updatedPerson.revision, 1);
+
+  assert.deepEqual(updatedPerson.photoPaths, createdPerson.photoPaths);
+
+  console.log("PASS: Familiar person information updated");
+
+  for (const photoPath of updatedPerson.photoPaths) {
+    assert.equal((await bucket.file(photoPath).exists())[0], true);
+  }
+
+  console.log("PASS: Original photos preserved during metadata update");
+
+  // 5. Stale revision rejected
+  const staleUpdate = await updatePerson(updatePayload, token);
+
+  assert.equal(staleUpdate.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Stale revision rejected");
+
+  // Replacement image
+  const replacementImage = await sharp({
+    create: {
+      width: 120,
+      height: 120,
+      channels: 3,
+      background: "#FFA500",
+    },
+  })
+    .png()
+    .toBuffer();
+
+  const replacementPayload = {
+    ...updatePayload,
+    expectedRevision: 1,
+    photoConsentAttested: true,
+    photoBase64List: [replacementImage.toString("base64")],
+  };
+
+  // 6. Missing consent
+  const missingReplacementConsent = await updatePerson(
+    {
+      ...replacementPayload,
+      photoConsentAttested: false,
+    },
+    token,
+  );
+
+  assert.equal(
+    missingReplacementConsent.body.error?.status,
+    "FAILED_PRECONDITION",
+  );
+
+  console.log("PASS: Photo replacement without consent denied");
+
+  // 7. Invalid replacement photo
+  const invalidReplacement = await updatePerson(
+    {
+      ...replacementPayload,
+      photoBase64List: [Buffer.from("invalid image").toString("base64")],
+    },
+    token,
+  );
+
+  assert.equal(invalidReplacement.body.error?.status, "INVALID_ARGUMENT");
+
+  const afterFailedUpdate = (await personRef.get()).data();
+
+  assert.equal(afterFailedUpdate.revision, 1);
+
+  assert.deepEqual(afterFailedUpdate.photoPaths, createdPerson.photoPaths);
+
+  for (const photoPath of createdPerson.photoPaths) {
+    assert.equal((await bucket.file(photoPath).exists())[0], true);
+  }
+
+  console.log("PASS: Failed replacement preserved original photos");
+
+  // Simulate previously enrolled test record.
+  await personRef.update({
+    consentStatus: "granted",
+    enrollmentStatus: "ready",
+  });
+
+  // 8. Successful replacement
+  const replacementResult = await updatePerson(replacementPayload, token);
+
+  assert.equal(
+    replacementResult.ok,
+    true,
+    JSON.stringify(replacementResult.body),
+  );
+
+  assert.equal(replacementResult.body.result.photosReplaced, true);
+  assert.equal(replacementResult.body.result.revision, 2);
+
+  const replacedPerson = (await personRef.get()).data();
+
+  assert.equal(replacedPerson.photoPaths.length, 1);
+  assert.equal(replacedPerson.revision, 2);
+
+  assert.notEqual(replacedPerson.photoPaths[0], createdPerson.photoPaths[0]);
+
+  const [replacementMetadata] = await bucket
+    .file(replacedPerson.photoPaths[0])
+    .getMetadata();
+
+  assert.equal(replacementMetadata.contentType, "image/jpeg");
+
+  console.log("PASS: New familiar photo uploaded and linked");
+
+  // 9. Old photo cleanup
+  for (const oldPath of createdPerson.photoPaths) {
+    assert.equal((await bucket.file(oldPath).exists())[0], false);
+  }
+
+  const [remainingPhotos] = await bucket.getFiles({
+    prefix: photoPrefix,
+  });
+
+  assert.equal(remainingPhotos.length, 1);
+
+  console.log("PASS: Superseded photos removed");
+
+  // 10. Consent and enrollment reset
+  assert.equal(replacedPerson.consentStatus, "pending");
+  assert.equal(replacedPerson.enrollmentStatus, "notEnrolled");
+
+  console.log("PASS: Consent and enrollment reset after replacement");
+
+  // 11. Retrieve replacement image
+  const retrievedReplacement = await readPersonPhoto(token);
+
+  assert.equal(retrievedReplacement.ok, true);
+
+  const [replacementBytes] = await bucket
+    .file(replacedPerson.photoPaths[0])
+    .download();
+
+  assert.deepEqual(
+    Buffer.from(retrievedReplacement.body.result.photoBase64, "base64"),
+    replacementBytes,
+  );
+
+  console.log("PASS: Replacement photo retrieved successfully");
   console.log("\nALL INTEGRATION TESTS PASSED");
 }
 

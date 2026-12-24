@@ -5,6 +5,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'familiar_person_photo_picker.dart';
 import 'familiar_people_service.dart';
 import 'caregiver_session.dart';
+import 'familiar_person_avatar.dart';
+
+import 'package:cloud_functions/cloud_functions.dart';
 
 class PeopleScreen extends StatefulWidget {
   const PeopleScreen({super.key});
@@ -215,6 +218,15 @@ class _PeopleScreenState extends State<PeopleScreen> {
       final gender = _readString(data['gender']).toLowerCase();
 
       final enrollmentStatus = _readString(data['enrollmentStatus']);
+      final photoPaths = data['photoPaths'];
+
+      final photoVersion =
+          data['photoStorageConsentAttested'] == true &&
+              data['consentStatus'] != 'revoked' &&
+              photoPaths is List &&
+              photoPaths.isNotEmpty
+          ? _readString(photoPaths.first)
+          : '';
 
       return <String, String>{
         'id': doc.id,
@@ -231,6 +243,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
             ['pending', 'ready', 'failed'].contains(enrollmentStatus)
             ? enrollmentStatus
             : 'unknown',
+        'photoVersion': photoVersion,
       };
     }).toList();
   }
@@ -420,6 +433,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                 child: _personCard(
                   context,
                   personId: person['id']!,
+                  photoVersion: person['photoVersion'] ?? '',
                   people: people,
                   name: person['name']!,
                   initials: person['initials']!,
@@ -452,283 +466,486 @@ class _PeopleScreenState extends State<PeopleScreen> {
     final formKey = GlobalKey<FormState>();
     final List<FamiliarPersonPhoto> selectedPhotos = [];
     bool isPickingPhotos = false;
+    bool isSavingPerson = false;
+    bool photoConsentAttested = false;
+    bool showConsentError = false;
+
+    final patientId = _streamPatientId!;
+    final sessionUid = _streamUserId!;
+
+    final personId = FamiliarPeopleService.generatePersonId(patientId);
+
     selectedGender = null;
 
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
       backgroundColor: Colors.transparent,
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(context).viewInsets.bottom,
-              ),
-              child: Container(
-                height: MediaQuery.of(context).size.height * 0.91,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 12),
-
-                      // Sheet handle
-                      Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE0D7ED),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+            return PopScope(
+              canPop: !isSavingPerson && !isPickingPhotos,
+              child: AbsorbPointer(
+                absorbing: isSavingPerson,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.of(context).viewInsets.bottom,
+                  ),
+                  child: Container(
+                    height: MediaQuery.of(context).size.height * 0.91,
+                    decoration: const BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(25),
                       ),
+                    ),
+                    child: SafeArea(
+                      top: false,
+                      child: Column(
+                        children: [
+                          const SizedBox(height: 12),
 
-                      // Header
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(13, 17, 13, 8),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              onPressed: () => Navigator.pop(sheetContext),
-                              icon: const Icon(Icons.arrow_back, color: purple),
+                          // Sheet handle
+                          Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE0D7ED),
+                              borderRadius: BorderRadius.circular(10),
                             ),
-                            const Expanded(
-                              child: Text(
-                                'Add new person',
-                                style: TextStyle(
-                                  color: darkPurple,
-                                  fontSize: 19,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () => Navigator.pop(sheetContext),
-                              icon: const Icon(Icons.close, color: subtitle),
-                            ),
-                          ],
-                        ),
-                      ),
+                          ),
 
-                      Expanded(
-                        child: Form(
-                          key: formKey,
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(13, 5, 13, 20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          // Header
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(13, 17, 13, 8),
+                            child: Row(
                               children: [
-                                // Person photos
-                                _buildPhotoSelection(
-                                  context: context,
-                                  setSheetState: setSheetState,
-                                  selectedPhotos: selectedPhotos,
-                                  isPickingPhotos: isPickingPhotos,
-                                  onPickingChanged: (value) {
-                                    setSheetState(() {
-                                      isPickingPhotos = value;
-                                    });
-                                  },
+                                IconButton(
+                                  onPressed: () => Navigator.pop(sheetContext),
+                                  icon: const Icon(
+                                    Icons.arrow_back,
+                                    color: purple,
+                                  ),
                                 ),
-
-                                const SizedBox(height: 18),
-
-                                _addPersonLabel('Name'),
-                                const SizedBox(height: 7),
-                                _addPersonField(
-                                  controller: nameController,
-                                  hint: 'e.g. Margaret Mitchell',
-                                  validator: (value) {
-                                    if (value == null || value.trim().isEmpty) {
-                                      return 'Please enter the person\'s name.';
-                                    }
-                                    return null;
-                                  },
-                                ),
-
-                                const SizedBox(height: 14),
-
-                                _addPersonLabel('Relationship'),
-                                const SizedBox(height: 7),
-                                _addPersonField(
-                                  controller: relationshipController,
-                                  hint: 'e.g. Wife, Doctor, Caregiver',
-                                  validator: (value) {
-                                    if (value == null || value.trim().isEmpty) {
-                                      return 'Please enter the relationship.';
-                                    }
-                                    return null;
-                                  },
-                                ),
-
-                                const SizedBox(height: 14),
-
-                                _addPersonLabel('Gender'),
-                                const SizedBox(height: 7),
-
-                                DropdownButtonFormField<String>(
-                                  initialValue: selectedGender,
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    hintText: 'Select gender',
-                                    hintStyle: const TextStyle(
-                                      color: subtitle,
-                                      fontSize: 12,
-                                    ),
-                                    prefixIcon: const Icon(
-                                      Icons.person_outline,
-                                      color: purple,
-                                      size: 20,
-                                    ),
-                                    filled: true,
-                                    fillColor: Colors.white,
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 13,
-                                      vertical: 13,
-                                    ),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(13),
-                                      borderSide: const BorderSide(
-                                        color: borderColor,
-                                      ),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(13),
-                                      borderSide: const BorderSide(
-                                        color: borderColor,
-                                      ),
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(13),
-                                      borderSide: const BorderSide(
-                                        color: purple,
-                                        width: 1.4,
-                                      ),
+                                const Expanded(
+                                  child: Text(
+                                    'Add new person',
+                                    style: TextStyle(
+                                      color: darkPurple,
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: 'Male',
-                                      child: Text('Male'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'Female',
-                                      child: Text('Female'),
-                                    ),
-                                  ],
-                                  onChanged: (value) {
-                                    setSheetState(() {
-                                      selectedGender = value;
-                                    });
-                                  },
-                                  validator: (value) {
-                                    if (value == null || value.isEmpty) {
-                                      return 'Please select gender.';
-                                    }
-                                    return null;
-                                  },
                                 ),
-                                const SizedBox(height: 14),
-
-                                _addPersonLabel('Memory or story'),
-                                const SizedBox(height: 7),
-                                _addPersonField(
-                                  controller: memoryController,
-                                  hint: 'A familiar story to share',
-                                  maxLines: 3,
-                                  validator: (value) {
-                                    if (value == null || value.trim().isEmpty) {
-                                      return 'Please enter a memory or story.';
-                                    }
-                                    return null;
-                                  },
-                                ),
-
-                                const SizedBox(height: 18),
-
-                                // Save button
-                                SizedBox(
-                                  width: double.infinity,
-                                  height: 51,
-                                  child: ElevatedButton(
-                                    onPressed: () {
-                                      if (!mounted || !context.mounted) {
-                                        return;
-                                      }
-
-                                      if (!_isPeopleSessionValid ||
-                                          !_canManagePeople) {
-                                        showMessage(context, 'Access denied.');
-                                        return;
-                                      }
-
-                                      if (!formKey.currentState!.validate()) {
-                                        return;
-                                      }
-
-                                      if (isPickingPhotos ||
-                                          FamiliarPersonPhotoPicker.isPicking) {
-                                        showMessage(
-                                          context,
-                                          'Please wait until photo selection is complete.',
-                                        );
-                                        return;
-                                      }
-
-                                      final photoError =
-                                          FamiliarPersonPhotoPicker.validatePhotoCount(
-                                            selectedPhotos.length,
-                                          );
-
-                                      if (photoError != null) {
-                                        showMessage(context, photoError);
-                                        return;
-                                      }
-
-                                      showMessage(
-                                        context,
-                                        'Saving familiar people is not available yet.',
-                                      );
-                                    },
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: purple,
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(15),
-                                      ),
-                                    ),
-                                    child: const Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Icon(Icons.check, size: 19),
-                                        SizedBox(width: 7),
-                                        Text(
-                                          'Save person',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                IconButton(
+                                  onPressed: () => Navigator.pop(sheetContext),
+                                  icon: const Icon(
+                                    Icons.close,
+                                    color: subtitle,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                        ),
+
+                          Expanded(
+                            child: Form(
+                              key: formKey,
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  13,
+                                  5,
+                                  13,
+                                  20,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Person photos
+                                    _buildPhotoSelection(
+                                      context: context,
+                                      setSheetState: setSheetState,
+                                      selectedPhotos: selectedPhotos,
+                                      isPickingPhotos: isPickingPhotos,
+                                      onPickingChanged: (value) {
+                                        setSheetState(() {
+                                          isPickingPhotos = value;
+                                        });
+                                      },
+                                    ),
+
+                                    const SizedBox(height: 18),
+
+                                    _addPersonLabel('Name'),
+                                    const SizedBox(height: 7),
+                                    _addPersonField(
+                                      controller: nameController,
+                                      hint: 'e.g. Margaret Mitchell',
+                                      validator: (value) {
+                                        if (value == null ||
+                                            value.trim().isEmpty) {
+                                          return 'Please enter the person\'s name.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+
+                                    const SizedBox(height: 14),
+
+                                    _addPersonLabel('Relationship'),
+                                    const SizedBox(height: 7),
+                                    _addPersonField(
+                                      controller: relationshipController,
+                                      hint: 'e.g. Wife, Doctor, Caregiver',
+                                      validator: (value) {
+                                        if (value == null ||
+                                            value.trim().isEmpty) {
+                                          return 'Please enter the relationship.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+
+                                    const SizedBox(height: 14),
+
+                                    _addPersonLabel('Gender'),
+                                    const SizedBox(height: 7),
+
+                                    DropdownButtonFormField<String>(
+                                      initialValue: selectedGender,
+                                      isExpanded: true,
+                                      decoration: InputDecoration(
+                                        hintText: 'Select gender',
+                                        hintStyle: const TextStyle(
+                                          color: subtitle,
+                                          fontSize: 12,
+                                        ),
+                                        prefixIcon: const Icon(
+                                          Icons.person_outline,
+                                          color: purple,
+                                          size: 20,
+                                        ),
+                                        filled: true,
+                                        fillColor: Colors.white,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              horizontal: 13,
+                                              vertical: 13,
+                                            ),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            13,
+                                          ),
+                                          borderSide: const BorderSide(
+                                            color: borderColor,
+                                          ),
+                                        ),
+                                        enabledBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            13,
+                                          ),
+                                          borderSide: const BorderSide(
+                                            color: borderColor,
+                                          ),
+                                        ),
+                                        focusedBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            13,
+                                          ),
+                                          borderSide: const BorderSide(
+                                            color: purple,
+                                            width: 1.4,
+                                          ),
+                                        ),
+                                      ),
+                                      items: const [
+                                        DropdownMenuItem(
+                                          value: 'Male',
+                                          child: Text('Male'),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'Female',
+                                          child: Text('Female'),
+                                        ),
+                                      ],
+                                      onChanged: (value) {
+                                        setSheetState(() {
+                                          selectedGender = value;
+                                        });
+                                      },
+                                      validator: (value) {
+                                        if (value == null || value.isEmpty) {
+                                          return 'Please select gender.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+                                    const SizedBox(height: 14),
+
+                                    _addPersonLabel('Memory or story'),
+                                    const SizedBox(height: 7),
+                                    _addPersonField(
+                                      controller: memoryController,
+                                      hint: 'A familiar story to share',
+                                      maxLines: 3,
+                                      validator: (value) {
+                                        if (value == null ||
+                                            value.trim().isEmpty) {
+                                          return 'Please enter a memory or story.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+
+                                    const SizedBox(height: 18),
+                                    CheckboxListTile(
+                                      value: photoConsentAttested,
+                                      activeColor: purple,
+                                      contentPadding: EdgeInsets.zero,
+                                      controlAffinity:
+                                          ListTileControlAffinity.leading,
+                                      title: const Text(
+                                        'I confirm that this person has given permission '
+                                        'to store their photos in MemorEye.',
+                                        style: TextStyle(
+                                          color: darkPurple,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      onChanged: isSavingPerson
+                                          ? null
+                                          : (value) {
+                                              setSheetState(() {
+                                                photoConsentAttested =
+                                                    value ?? false;
+
+                                                showConsentError = false;
+                                              });
+                                            },
+                                    ),
+                                    if (showConsentError)
+                                      const Padding(
+                                        padding: EdgeInsets.only(
+                                          left: 12,
+                                          bottom: 8,
+                                        ),
+                                        child: Text(
+                                          'Please confirm permission to store the photos.',
+                                          style: TextStyle(
+                                            color: Colors.red,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    const SizedBox(height: 12),
+                                    // Save button
+                                    SizedBox(
+                                      width: double.infinity,
+                                      height: 51,
+                                      child: ElevatedButton(
+                                        onPressed: isSavingPerson
+                                            ? null
+                                            : () async {
+                                                if (!mounted ||
+                                                    !context.mounted) {
+                                                  return;
+                                                }
+
+                                                if (!_isPeopleSessionValid ||
+                                                    !_canManagePeople) {
+                                                  showMessage(
+                                                    context,
+                                                    'Access denied.',
+                                                  );
+                                                  return;
+                                                }
+
+                                                if (!formKey.currentState!
+                                                    .validate()) {
+                                                  return;
+                                                }
+
+                                                if (isPickingPhotos ||
+                                                    FamiliarPersonPhotoPicker
+                                                        .isPicking) {
+                                                  showMessage(
+                                                    context,
+                                                    'Please wait until photo selection is complete.',
+                                                  );
+                                                  return;
+                                                }
+
+                                                final photoError =
+                                                    FamiliarPersonPhotoPicker.validatePhotoCount(
+                                                      selectedPhotos.length,
+                                                    );
+
+                                                if (photoError != null) {
+                                                  showMessage(
+                                                    context,
+                                                    photoError,
+                                                  );
+                                                  return;
+                                                }
+
+                                                if (isSavingPerson) {
+                                                  return;
+                                                }
+
+                                                if (!photoConsentAttested) {
+                                                  setSheetState(() {
+                                                    showConsentError = true;
+                                                  });
+                                                  return;
+                                                }
+
+                                                if (_streamPatientId !=
+                                                        patientId ||
+                                                    _streamUserId !=
+                                                        sessionUid) {
+                                                  showMessage(
+                                                    context,
+                                                    'Invalid session.',
+                                                  );
+                                                  return;
+                                                }
+
+                                                setSheetState(() {
+                                                  isSavingPerson = true;
+                                                });
+
+                                                bool closeSheet = false;
+
+                                                try {
+                                                  final result =
+                                                      await FamiliarPeopleService.createFamiliarPerson(
+                                                        patientId: patientId,
+                                                        personId: personId,
+                                                        fullName:
+                                                            nameController.text,
+                                                        relationshipType:
+                                                            relationshipController
+                                                                .text,
+                                                        gender: selectedGender!,
+                                                        memoryCue:
+                                                            memoryController
+                                                                .text,
+                                                        photos:
+                                                            List<
+                                                              FamiliarPersonPhoto
+                                                            >.of(
+                                                              selectedPhotos,
+                                                            ),
+                                                        photoConsentAttested:
+                                                            photoConsentAttested,
+                                                      );
+
+                                                  if (!mounted ||
+                                                      !context.mounted) {
+                                                    return;
+                                                  }
+
+                                                  if (!_isPeopleSessionValid ||
+                                                      !_canManagePeople ||
+                                                      _streamPatientId !=
+                                                          patientId ||
+                                                      _streamUserId !=
+                                                          sessionUid) {
+                                                    return;
+                                                  }
+
+                                                  closeSheet = true;
+
+                                                  Navigator.pop(sheetContext);
+
+                                                  showMessage(
+                                                    this.context,
+                                                    result['alreadyCreated'] ==
+                                                            true
+                                                        ? 'Person was already saved. Please check their details.'
+                                                        : 'Familiar person added successfully.',
+                                                  );
+                                                } on FirebaseFunctionsException catch (
+                                                  error
+                                                ) {
+                                                  if (mounted &&
+                                                      context.mounted) {
+                                                    showMessage(
+                                                      context,
+                                                      error.message ?? 'Unable to save this person.',
+                                                    );
+                                                  }
+                                                } catch (_) {
+                                                  if (mounted &&
+                                                      context.mounted) {
+                                                    showMessage(
+                                                      context,
+                                                      'Unable to confirm saving. Please try again.',
+                                                    );
+                                                  }
+                                                } finally {
+                                                  if (!closeSheet &&
+                                                      mounted &&
+                                                      context.mounted) {
+                                                    setSheetState(() {
+                                                      isSavingPerson = false;
+                                                    });
+                                                  }
+                                                }
+                                              },
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: purple,
+                                          foregroundColor: Colors.white,
+                                          elevation: 0,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              15,
+                                            ),
+                                          ),
+                                        ),
+                                        child: isSavingPerson
+                                            ? const SizedBox(
+                                                width: 22,
+                                                height: 22,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      color: Colors.white,
+                                                      strokeWidth: 2.5,
+                                                    ),
+                                              )
+                                            : const Row(
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment.center,
+                                                children: [
+                                                  Icon(Icons.check, size: 19),
+                                                  SizedBox(width: 7),
+                                                  Text(
+                                                    'Save person',
+                                                    style: TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      fontSize: 13,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            );
+                ), // Padding
+              ), // AbsorbPointer
+            ); // PopScope
           },
         );
       },
@@ -1540,6 +1757,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
   Widget _personCard(
     BuildContext context, {
     required String personId,
+    required String photoVersion,
     required List<Map<String, String>> people,
     required String name,
     required String initials,
@@ -1558,22 +1776,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 53,
-            height: 53,
-            decoration: const BoxDecoration(
-              color: lavender,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              initials,
-              style: const TextStyle(
-                color: purple,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+          FamiliarPersonAvatar(
+            patientId: _streamPatientId,
+            sessionUid: _streamUserId,
+            personId: personId,
+            photoVersion: photoVersion,
+            initials: initials,
+            allowed: _isPeopleSessionValid && _canViewPeople,
           ),
 
           const SizedBox(width: 12),

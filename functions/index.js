@@ -6,14 +6,21 @@ const {uploadPatientPhoto} = require("./patientPhoto");
 const {getPatientProfilePhoto} =
   require("./patientPhotoAccess");
 const {getAuth} = require("firebase-admin/auth");
+const {
+  uploadFamiliarPersonPhotos,
+  removeSupersededFamiliarPhotos,
+} = require("./familiarPersonPhotos");
 const {getFirestore, FieldValue, Timestamp} =
   require("firebase-admin/firestore");
 const crypto = require("node:crypto");
+const {getFamiliarPersonPhoto} =
+  require("./familiarPersonPhotoAccess");
 
 initializeApp();
 
 setGlobalOptions({maxInstances: 10});
 exports.getPatientProfilePhoto = getPatientProfilePhoto;
+exports.getFamiliarPersonPhoto = getFamiliarPersonPhoto;
 
 exports.healthCheck = onRequest((req, res) => {
   res.status(200).json({
@@ -1054,6 +1061,481 @@ async function requirePrimaryCaregiver(transaction, db, uid) {
 
   return patientRef;
 }
+exports.createFamiliarPerson = onCall({
+  memory: "1GiB",
+  concurrency: 1,
+  maxInstances: 3,
+  timeoutSeconds: 180,
+}, async (request) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIRESTORE_EMULATOR_HOST ||
+      !process.env.FIREBASE_STORAGE_EMULATOR_HOST ||
+      !process.env.FIREBASE_AUTH_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      process.env.FIREBASE_STORAGE_EMULATOR_HOST ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST
+    ))
+  ) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Unexpected Firebase environment.",
+    );
+  }
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {
+    patientId,
+    personId,
+    fullName,
+    relationshipType,
+    gender,
+    memoryCue,
+    photoBase64List,
+    photoConsentAttested,
+  } = request.data || {};
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    [".", ".."].includes(patientId) ||
+    typeof personId !== "string" ||
+    !/^[A-Za-z0-9]{20}$/.test(personId)
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid patient or person ID.",
+    );
+  }
+
+  const requiredFields = [
+    [fullName, 150],
+    [relationshipType, 100],
+    [memoryCue, 1000],
+  ];
+
+  if (requiredFields.some(([value, maxLength]) =>
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > maxLength,
+  )) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid familiar person information.",
+    );
+  }
+
+  if (!["male", "female"].includes(gender)) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid gender.",
+    );
+  }
+
+  if (
+    !Array.isArray(photoBase64List) ||
+    photoBase64List.length < 1 ||
+    photoBase64List.length > 3
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Select between one and three photos.",
+    );
+  }
+
+  if (photoConsentAttested !== true) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Photo storage consent confirmation is required.",
+    );
+  }
+
+  const db = getFirestore();
+  const uid = request.auth.uid;
+
+  // Verify access before processing and uploading photos.
+  const alreadyCreated = await db.runTransaction(
+      async (transaction) => {
+        const patientRef = await requirePrimaryCaregiver(
+            transaction, db, uid,
+        );
+
+        if (patientRef.id !== patientId) {
+          throw new HttpsError(
+              "permission-denied",
+              "Patient access denied.",
+          );
+        }
+
+        const personRef = patientRef
+            .collection("familiarPersons")
+            .doc(personId);
+
+        const existing = await transaction.get(personRef);
+
+        if (existing.exists) {
+          const person = existing.data();
+
+          if (
+            person.createdByUid === uid &&
+            person.isActive === true
+          ) {
+            return true;
+          }
+
+          throw new HttpsError(
+              "already-exists",
+              "Familiar person already exists.",
+          );
+        }
+
+        return false;
+      },
+  );
+
+  // Allow safe retry using the same person ID.
+  if (alreadyCreated) {
+    return {
+      success: true,
+      personId: personId,
+      alreadyCreated: true,
+    };
+  }
+
+  const uploaded = await uploadFamiliarPersonPhotos(
+      patientId,
+      personId,
+      photoBase64List,
+  );
+
+  let commitMayHaveStarted = false;
+
+  await db.runTransaction(async (transaction) => {
+    const patientRef = await requirePrimaryCaregiver(
+        transaction, db, uid,
+    );
+
+    if (patientRef.id !== patientId) {
+      throw new HttpsError(
+          "permission-denied",
+          "Patient access denied.",
+      );
+    }
+
+    const personRef = patientRef
+        .collection("familiarPersons")
+        .doc(personId);
+
+    const existing = await transaction.get(personRef);
+
+    if (existing.exists) {
+      throw new HttpsError(
+          "already-exists",
+          "Familiar person already exists.",
+      );
+    }
+
+    const timestamp = FieldValue.serverTimestamp();
+
+    transaction.create(personRef, {
+      fullName: fullName.trim(),
+      relationshipType: relationshipType.trim(),
+      gender: gender,
+      memoryCue: memoryCue.trim(),
+      photoPaths: uploaded.photoPaths,
+      isActive: true,
+
+      consentStatus: "pending",
+      enrollmentStatus: "notEnrolled",
+
+      photoStorageConsentAttested: true,
+      photoStorageConsentAttestedByUid: uid,
+      photoStorageConsentAttestedAt: timestamp,
+
+      createdByUid: uid,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    commitMayHaveStarted = true;
+  }).catch(async (error) => {
+    if (!commitMayHaveStarted) {
+      await uploaded.discard();
+    } else {
+      console.warn("Familiar photos require reconciliation.", {
+        photoPaths: uploaded.photoPaths,
+      });
+    }
+
+    throw error;
+  });
+
+  return {
+    success: true,
+    personId: personId,
+    alreadyCreated: false,
+  };
+});
+exports.updateFamiliarPerson = onCall({
+  memory: "1GiB",
+  maxInstances: 3,
+  concurrency: 1,
+  timeoutSeconds: 180,
+}, async (request) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIRESTORE_EMULATOR_HOST ||
+      !process.env.FIREBASE_STORAGE_EMULATOR_HOST ||
+      !process.env.FIREBASE_AUTH_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      process.env.FIREBASE_STORAGE_EMULATOR_HOST ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST
+    ))
+  ) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Unexpected Firebase environment.",
+    );
+  }
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {
+    patientId,
+    personId,
+    fullName,
+    relationshipType,
+    gender,
+    memoryCue,
+    expectedRevision,
+    photoBase64List,
+    photoConsentAttested,
+  } = request.data || {};
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    [".", ".."].includes(patientId) ||
+    typeof personId !== "string" ||
+    !/^[A-Za-z0-9]{20}$/.test(personId) ||
+    !Number.isSafeInteger(expectedRevision) ||
+    expectedRevision < 0 ||
+    expectedRevision >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid familiar person update request.",
+    );
+  }
+
+  const requiredFields = [
+    [fullName, 150],
+    [relationshipType, 100],
+    [memoryCue, 1000],
+  ];
+
+  if (requiredFields.some(([value, maxLength]) =>
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > maxLength,
+  )) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid familiar person information.",
+    );
+  }
+
+  if (!["male", "female"].includes(gender)) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid gender.",
+    );
+  }
+
+  const replacePhotos = photoBase64List != null;
+
+  if (replacePhotos) {
+    if (
+      !Array.isArray(photoBase64List) ||
+      photoBase64List.length < 1 ||
+      photoBase64List.length > 3
+    ) {
+      throw new HttpsError(
+          "invalid-argument",
+          "Select between one and three replacement photos.",
+      );
+    }
+
+    if (photoConsentAttested !== true) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Photo storage consent confirmation is required.",
+      );
+    }
+  }
+
+  const db = getFirestore();
+  const uid = request.auth.uid;
+
+  const readAuthorizedPerson = async (transaction) => {
+    const patientRef = await requirePrimaryCaregiver(
+        transaction, db, uid,
+    );
+
+    if (patientRef.id !== patientId) {
+      throw new HttpsError(
+          "permission-denied",
+          "Patient access denied.",
+      );
+    }
+
+    const personRef = patientRef
+        .collection("familiarPersons")
+        .doc(personId);
+
+    const snapshot = await transaction.get(personRef);
+
+    if (!snapshot.exists || snapshot.data().isActive !== true) {
+      throw new HttpsError(
+          "not-found",
+          "Familiar person is unavailable.",
+      );
+    }
+
+    const person = snapshot.data();
+
+    const revision = person.revision == null ?
+      0 : person.revision;
+
+    if (revision !== expectedRevision) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Person details changed. Refresh and try again.",
+      );
+    }
+
+    if (replacePhotos && person.consentStatus === "revoked") {
+      throw new HttpsError(
+          "failed-precondition",
+          "Consent must be reviewed before replacing photos.",
+      );
+    }
+
+    return {personRef, person};
+  };
+
+  // Validate authorization and version before uploading.
+  await db.runTransaction(readAuthorizedPerson);
+
+  const uploaded = replacePhotos ?
+    await uploadFamiliarPersonPhotos(
+        patientId,
+        personId,
+        photoBase64List,
+    ) : null;
+
+  let commitMayHaveStarted = false;
+
+  const oldPhotoPaths = await db.runTransaction(
+      async (transaction) => {
+        const {personRef, person} =
+          await readAuthorizedPerson(transaction);
+
+        const timestamp = FieldValue.serverTimestamp();
+
+        const changes = {
+          fullName: fullName.trim(),
+          relationshipType: relationshipType.trim(),
+          gender: gender,
+          memoryCue: memoryCue.trim(),
+          revision: expectedRevision + 1,
+          updatedByUid: uid,
+          updatedAt: timestamp,
+        };
+
+        if (uploaded) {
+          changes.photoPaths = uploaded.photoPaths;
+
+          changes.photoStorageConsentAttested = true;
+          changes.photoStorageConsentAttestedAt = timestamp;
+          changes.photoStorageConsentAttestedByUid = uid;
+
+          changes.consentStatus = "pending";
+          changes.enrollmentStatus = "notEnrolled";
+        }
+
+        transaction.update(personRef, changes);
+
+        commitMayHaveStarted = true;
+
+        return uploaded && Array.isArray(person.photoPaths) ?
+          person.photoPaths : [];
+      },
+  ).catch(async (error) => {
+    if (uploaded && !commitMayHaveStarted) {
+      await uploaded.discard();
+    } else if (uploaded) {
+      console.warn("Replacement photos require reconciliation.", {
+        photoPaths: uploaded.photoPaths,
+      });
+    }
+
+    throw error;
+  });
+
+  // Delete old photos only after confirmed Firestore success.
+  if (uploaded && oldPhotoPaths.length > 0) {
+    try {
+      await removeSupersededFamiliarPhotos(
+          patientId,
+          personId,
+          oldPhotoPaths,
+      );
+    } catch (error) {
+      console.warn("Old photo cleanup requires reconciliation.", {
+        code: error.code || "unknown",
+      });
+    }
+  }
+
+  return {
+    success: true,
+    personId: personId,
+    revision: expectedRevision + 1,
+    photosReplaced: replacePhotos,
+  };
+});
 exports.updateFamilyPermissions = onCall(async (request) => {
   if (process.env.FUNCTIONS_EMULATOR !== "true") {
     throw new HttpsError(
