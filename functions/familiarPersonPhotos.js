@@ -160,7 +160,7 @@ async function uploadFamiliarPersonPhotos(
  * @param {string} patientId Patient ID.
  * @param {string} personId Familiar person ID.
  * @param {Array<string>} photoPaths Old photo paths.
- * @return {Promise<void>}
+* @return {Promise<boolean>} Whether cleanup completed.
  */
 async function removeSupersededFamiliarPhotos(
     patientId,
@@ -212,12 +212,14 @@ async function removeSupersededFamiliarPhotos(
   const validFileName =
     /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.jpg$/;
 
+  let cleanupComplete = true;
   for (const photoPath of new Set(photoPaths)) {
     if (
       typeof photoPath !== "string" ||
       !photoPath.startsWith(prefix) ||
       !validFileName.test(photoPath.slice(prefix.length))
     ) {
+      cleanupComplete = false;
       console.warn("Invalid old familiar photo path skipped.");
       continue;
     }
@@ -227,12 +229,15 @@ async function removeSupersededFamiliarPhotos(
         ignoreNotFound: true,
       });
     } catch (error) {
+      cleanupComplete = false;
+
       console.error("Old familiar photo cleanup failed.", {
         photoPath: photoPath,
         code: error.code,
       });
     }
   }
+  return cleanupComplete;
 }
 module.exports = {
   uploadFamiliarPersonPhotos,

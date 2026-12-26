@@ -30,7 +30,9 @@ class FamiliarPeopleService {
   static Stream<QuerySnapshot<Map<String, dynamic>>> watchPeople(
     String patientId,
   ) {
-    return _peopleCollection(patientId).snapshots(includeMetadataChanges: true);
+    return _peopleCollection(patientId)
+        .where('isActive', isEqualTo: true)
+        .snapshots(includeMetadataChanges: true);
   }
 
   static bool isServerConfirmed(QuerySnapshot<Map<String, dynamic>> snapshot) {
@@ -127,5 +129,89 @@ class FamiliarPeopleService {
     }
 
     return bytes;
+  }
+
+  static Future<Map<String, dynamic>> updateFamiliarPerson({
+    required String patientId,
+    required String personId,
+    required String fullName,
+    required String relationshipType,
+    required String gender,
+    required String memoryCue,
+    required int expectedRevision,
+    List<FamiliarPersonPhoto>? replacementPhotos,
+    bool photoConsentAttested = false,
+  }) async {
+    if (replacementPhotos != null) {
+      final photoError = FamiliarPersonPhotoPicker.validatePhotoCount(
+        replacementPhotos.length,
+      );
+
+      if (photoError != null) {
+        throw ArgumentError(photoError);
+      }
+
+      if (!photoConsentAttested) {
+        throw ArgumentError('Photo storage consent is required.');
+      }
+    }
+
+    final callable = _functions.httpsCallable(
+      'updateFamiliarPerson',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 210)),
+    );
+
+    final result = await callable.call({
+      'patientId': patientId,
+      'personId': personId,
+      'fullName': fullName.trim(),
+      'relationshipType': relationshipType.trim(),
+      'gender': gender.toLowerCase().trim(),
+      'memoryCue': memoryCue.trim(),
+      'expectedRevision': expectedRevision,
+      if (replacementPhotos != null) ...{
+        'photoBase64List': replacementPhotos
+            .map((photo) => base64Encode(photo.bytes))
+            .toList(),
+        'photoConsentAttested': photoConsentAttested,
+      },
+    });
+
+    final data = Map<String, dynamic>.from(result.data as Map);
+
+    if (data['success'] != true ||
+        data['personId'] != personId ||
+        data['revision'] != expectedRevision + 1) {
+      throw StateError('Invalid familiar person update response.');
+    }
+
+    return data;
+  }
+
+  static Future<bool> removeFamiliarPerson({
+    required String patientId,
+    required String personId,
+    required int expectedRevision,
+  }) async {
+    final callable = _functions.httpsCallable(
+      'removeFamiliarPerson',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 150)),
+    );
+
+    final result = await callable.call({
+      'patientId': patientId,
+      'personId': personId,
+      'expectedRevision': expectedRevision,
+    });
+
+    final data = Map<String, dynamic>.from(result.data as Map);
+
+    if (data['success'] != true ||
+        data['revision'] != expectedRevision + 1 ||
+        data['cleanupComplete'] is! bool) {
+      throw StateError('Invalid removal response.');
+    }
+
+    return data['cleanupComplete'] as bool;
   }
 }

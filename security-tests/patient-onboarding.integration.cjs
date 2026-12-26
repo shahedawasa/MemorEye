@@ -870,6 +870,157 @@ async function main() {
   );
 
   console.log("PASS: Replacement photo retrieved successfully");
+  // Familiar person removal tests
+  const removePerson = async (data, authToken) => {
+    const headers = {
+      "Content-Type": "application/json",
+    };
+
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+
+    const response = await fetch(
+      "http://127.0.0.1:5001/demo-memoreye/us-central1/removeFamiliarPerson",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ data }),
+      },
+    );
+
+    return {
+      ok: response.ok,
+      body: await response.json(),
+    };
+  };
+
+  const removalPayload = {
+    patientId,
+    personId,
+    expectedRevision: 2,
+  };
+
+  // 1. Unauthenticated removal
+  const unauthenticatedRemoval = await removePerson(removalPayload);
+
+  assert.equal(unauthenticatedRemoval.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated removal denied");
+
+  // 2. Family member removal
+  const familyRemoval = await removePerson(removalPayload, familyToken);
+
+  assert.equal(familyRemoval.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family member removal denied");
+
+  // 3. Cross-patient removal
+  const crossPatientRemoval = await removePerson(
+    {
+      ...removalPayload,
+      patientId: otherPatientId,
+    },
+    token,
+  );
+
+  assert.equal(crossPatientRemoval.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Cross-patient removal denied");
+
+  // 4. Stale revision
+  const staleRemoval = await removePerson(
+    {
+      ...removalPayload,
+      expectedRevision: 1,
+    },
+    token,
+  );
+
+  assert.equal(staleRemoval.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Stale removal rejected");
+
+  // 5. Failed requests preserve existing data
+  const beforeRemoval = (await personRef.get()).data();
+
+  assert.equal(beforeRemoval.isActive, true);
+  assert.equal(beforeRemoval.revision, 2);
+
+  for (const photoPath of beforeRemoval.photoPaths) {
+    assert.equal((await bucket.file(photoPath).exists())[0], true);
+  }
+
+  console.log("PASS: Failed removals preserved person and photos");
+
+  // Create an unrelated test record.
+  const siblingRef = personRef.parent.doc();
+
+  await siblingRef.set({
+    fullName: "Unrelated Test Person",
+    isActive: true,
+  });
+
+  // 6. Authorized removal
+  const removalResult = await removePerson(removalPayload, token);
+
+  assert.equal(removalResult.ok, true, JSON.stringify(removalResult.body));
+
+  assert.equal(removalResult.body.result.success, true);
+  assert.equal(removalResult.body.result.revision, 3);
+  assert.equal(removalResult.body.result.cleanupComplete, true);
+
+  console.log("PASS: Familiar person removed successfully");
+
+  // 7. Verify removal record
+  const removedPerson = (await personRef.get()).data();
+
+  assert.equal(removedPerson.isActive, false);
+  assert.equal(removedPerson.enrollmentStatus, "notEnrolled");
+  assert.equal(removedPerson.photoStorageConsentAttested, false);
+  assert.equal(removedPerson.photoCleanupPending, false);
+
+  assert.deepEqual(removedPerson.photoPaths, []);
+  assert.deepEqual(removedPerson.photoCleanupPaths, []);
+
+  assert.equal(removedPerson.fullName, undefined);
+  assert.equal(removedPerson.memoryCue, undefined);
+
+  console.log("PASS: Personal information removed");
+
+  // 8. Verify Storage cleanup
+  const [filesAfterRemoval] = await bucket.getFiles({
+    prefix: photoPrefix,
+  });
+
+  assert.equal(filesAfterRemoval.length, 0);
+
+  console.log("PASS: Removed person photos cleaned up");
+
+  // 9. Photo access blocked
+  const removedPhotoAccess = await readPersonPhoto(token);
+
+  assert.equal(removedPhotoAccess.ok, false);
+
+  console.log("PASS: Removed person photo access denied");
+
+  // 10. Other people unaffected
+  const siblingSnapshot = await siblingRef.get();
+
+  assert.equal(siblingSnapshot.exists, true);
+  assert.equal(siblingSnapshot.data().isActive, true);
+
+  console.log("PASS: Other familiar people preserved");
+
+  // 11. Safe retry
+  const retryRemoval = await removePerson(removalPayload, token);
+
+  assert.equal(retryRemoval.ok, true);
+  assert.equal(retryRemoval.body.result.alreadyRemoved, true);
+  assert.equal(retryRemoval.body.result.revision, 3);
+  assert.equal(retryRemoval.body.result.cleanupComplete, true);
+
+  console.log("PASS: Duplicate removal safely handled");
   console.log("\nALL INTEGRATION TESTS PASSED");
 }
 

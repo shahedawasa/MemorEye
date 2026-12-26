@@ -201,24 +201,16 @@ test("SEC-T09: Direct familiar person creation is denied", async () => {
     "test-unauthorized-person"
   );
 
-  const snapshot = await assertSucceeds(
-    getDocFromServer(newPersonRef)
-  );
-
-  assert.equal(snapshot.exists(), false);
-
   await assertFails(
     setDoc(newPersonRef, {
       fullName: "Unauthorized Person",
-      relationship: "Son",
       isActive: true,
     })
   );
-  const afterAttempt = await assertSucceeds(
-  getDocFromServer(newPersonRef)
-);
 
-assert.equal(afterAttempt.exists(), false);
+  await assertFails(
+    getDocFromServer(newPersonRef)
+  );
 });
 
 // SEC-T10
@@ -319,3 +311,89 @@ function familyMembershipPath() {
     IDS.familyA,
   ];
 }
+test("Removed person cannot be read by caregiver or family", async () => {
+  await updateTestDocument(
+    ["patients", IDS.patientA, "familiarPersons", IDS.personA],
+    { isActive: false }
+  );
+
+  for (const uid of [IDS.caregiverA, IDS.familyA]) {
+    const db = testEnv
+      .authenticatedContext(uid)
+      .firestore();
+
+    await assertFails(
+      getDocFromServer(familiarPersonRef(db))
+    );
+  }
+});
+
+test("Active familiar people query is authorized", async () => {
+  const {
+    collection,
+    query,
+    where,
+    getDocsFromServer,
+  } = require("firebase/firestore");
+
+  for (const uid of [IDS.caregiverA, IDS.familyA]) {
+    const db = testEnv
+      .authenticatedContext(uid)
+      .firestore();
+
+    const peopleRef = collection(
+      db,
+      "patients",
+      IDS.patientA,
+      "familiarPersons"
+    );
+
+    const snapshot = await assertSucceeds(
+      getDocsFromServer(
+        query(peopleRef, where("isActive", "==", true))
+      )
+    );
+
+    assert.equal(snapshot.size, 1);
+
+    await assertFails(
+      getDocsFromServer(peopleRef)
+    );
+  }
+});
+
+test("Removed person is excluded from active query", async () => {
+  const {
+    collection,
+    query,
+    where,
+    getDocsFromServer,
+  } = require("firebase/firestore");
+
+  await updateTestDocument(
+    ["patients", IDS.patientA, "familiarPersons", IDS.personA],
+    { isActive: false }
+  );
+
+  for (const uid of [IDS.caregiverA, IDS.familyA]) {
+    const db = testEnv
+      .authenticatedContext(uid)
+      .firestore();
+
+    const snapshot = await assertSucceeds(
+      getDocsFromServer(
+        query(
+          collection(
+            db,
+            "patients",
+            IDS.patientA,
+            "familiarPersons"
+          ),
+          where("isActive", "==", true)
+        )
+      )
+    );
+
+    assert.equal(snapshot.size, 0);
+  }
+});

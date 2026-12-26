@@ -1983,3 +1983,210 @@ exports.updatePatientProfile = onCall(async (request) => {
     patientId: patientId,
   };
 });
+exports.removeFamiliarPerson = onCall({
+  memory: "512MiB",
+  maxInstances: 3,
+  timeoutSeconds: 120,
+}, async (request) => {
+  const {getApp} = require("firebase-admin/app");
+
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIRESTORE_EMULATOR_HOST ||
+      !process.env.FIREBASE_AUTH_EMULATOR_HOST ||
+      !process.env.FIREBASE_STORAGE_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST ||
+      process.env.FIREBASE_STORAGE_EMULATOR_HOST
+    ))
+  ) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Unexpected Firebase environment.",
+    );
+  }
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {
+    patientId,
+    personId,
+    expectedRevision,
+  } = request.data || {};
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    [".", ".."].includes(patientId) ||
+    typeof personId !== "string" ||
+    !/^[A-Za-z0-9]{20}$/.test(personId) ||
+    !Number.isSafeInteger(expectedRevision) ||
+    expectedRevision < 0 ||
+    expectedRevision >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid removal request.",
+    );
+  }
+
+  const db = getFirestore();
+  const uid = request.auth.uid;
+
+  const result = await db.runTransaction(async (transaction) => {
+    const patientRef = await requirePrimaryCaregiver(
+        transaction,
+        db,
+        uid,
+    );
+
+    if (patientRef.id !== patientId) {
+      throw new HttpsError(
+          "permission-denied",
+          "Patient access is not authorized.",
+      );
+    }
+
+    const personRef = patientRef
+        .collection("familiarPersons")
+        .doc(personId);
+
+    const snapshot = await transaction.get(personRef);
+
+    if (!snapshot.exists) {
+      throw new HttpsError(
+          "not-found",
+          "Familiar person not found.",
+      );
+    }
+
+    const person = snapshot.data();
+
+    const revision = person.revision === undefined ?
+      0 : person.revision;
+
+    // Allow safe retries of the same removal operation.
+    if (
+      person.isActive === false &&
+      person.removedAt &&
+      person.removedByUid === uid &&
+      revision === expectedRevision + 1
+    ) {
+      return {
+        alreadyRemoved: true,
+        revision: revision,
+        photoPaths: person.photoCleanupPaths || [],
+      };
+    }
+
+    if (
+      person.isActive !== true ||
+      revision !== expectedRevision
+    ) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Person information has changed. Please refresh.",
+      );
+    }
+
+    const photoPaths = person.photoPaths === undefined ?
+      [] : person.photoPaths;
+
+    if (
+      !Array.isArray(photoPaths) ||
+      photoPaths.length > 3
+    ) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Invalid stored photo information.",
+      );
+    }
+
+    const newRevision = revision + 1;
+
+    // Replace personal information with a removal record.
+    transaction.set(personRef, {
+      isActive: false,
+      revision: newRevision,
+      enrollmentStatus: "notEnrolled",
+      photoStorageConsentAttested: false,
+      photoPaths: [],
+      photoCleanupPaths: photoPaths,
+      photoCleanupPending: photoPaths.length > 0,
+      removedByUid: uid,
+      removedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      alreadyRemoved: false,
+      revision: newRevision,
+      photoPaths: photoPaths,
+    };
+  });
+
+  // Delete files only after the database transaction succeeds.
+  let cleanupComplete = result.photoPaths.length === 0;
+
+  if (!cleanupComplete) {
+    try {
+      cleanupComplete = await removeSupersededFamiliarPhotos(
+          patientId,
+          personId,
+          result.photoPaths,
+      );
+
+      if (cleanupComplete) {
+        const personRef = db.collection("patients")
+            .doc(patientId)
+            .collection("familiarPersons")
+            .doc(personId);
+
+        await db.runTransaction(async (transaction) => {
+          const snapshot = await transaction.get(personRef);
+
+          if (
+            snapshot.exists &&
+            snapshot.data().isActive === false &&
+            snapshot.data().revision === result.revision
+          ) {
+            transaction.update(personRef, {
+              photoCleanupPaths: [],
+              photoCleanupPending: false,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        });
+      }
+    } catch (error) {
+      cleanupComplete = false;
+      console.error("Familiar person cleanup failed.", {
+        patientId: patientId,
+        personId: personId,
+        code: error.code,
+      });
+    }
+  }
+
+  return {
+    success: true,
+    alreadyRemoved: result.alreadyRemoved,
+    revision: result.revision,
+    cleanupComplete: cleanupComplete,
+  };
+});

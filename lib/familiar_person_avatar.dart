@@ -12,6 +12,8 @@ class FamiliarPersonAvatar extends StatefulWidget {
   final String photoVersion;
   final String initials;
   final bool allowed;
+  final int photoIndex;
+  final double size;
 
   const FamiliarPersonAvatar({
     super.key,
@@ -21,6 +23,8 @@ class FamiliarPersonAvatar extends StatefulWidget {
     required this.photoVersion,
     required this.initials,
     required this.allowed,
+    this.photoIndex = 0,
+    this.size = 53,
   });
 
   @override
@@ -45,8 +49,8 @@ class _FamiliarPersonAvatarState extends State<FamiliarPersonAvatar> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 53,
-      height: 53,
+      width: widget.size,
+      height: widget.size,
       clipBehavior: Clip.antiAlias,
       decoration: const BoxDecoration(
         color: Color(0xFFF0EAF9),
@@ -70,10 +74,11 @@ class _FamiliarPersonAvatarState extends State<FamiliarPersonAvatar> {
 
           return _FamiliarPhotoContent(
             key: ValueKey(
-              '$uid:$patientId:${widget.personId}:${widget.photoVersion}',
+              '$uid:$patientId:${widget.personId}:${widget.photoVersion}:${widget.photoIndex}',
             ),
             patientId: patientId,
             personId: widget.personId,
+            photoIndex: widget.photoIndex,
             uid: uid,
             placeholder: _placeholder,
           );
@@ -88,6 +93,7 @@ class _FamiliarPhotoContent extends StatefulWidget {
   final String personId;
   final String uid;
   final Widget placeholder;
+  final int photoIndex;
 
   const _FamiliarPhotoContent({
     super.key,
@@ -95,6 +101,7 @@ class _FamiliarPhotoContent extends StatefulWidget {
     required this.personId,
     required this.uid,
     required this.placeholder,
+    required this.photoIndex,
   });
 
   @override
@@ -106,6 +113,7 @@ class _FamiliarPhotoContentState extends State<_FamiliarPhotoContent> {
       FamiliarPeopleService.getFamiliarPersonPhoto(
         patientId: widget.patientId,
         personId: widget.personId,
+        photoIndex: widget.photoIndex,
       );
 
   @override

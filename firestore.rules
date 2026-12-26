@@ -244,8 +244,11 @@ allow update: if isPrimaryCaregiver(patientId)
       match /familiarPersons/{personId} {
 
          // Read access based on patient membership and permissions.
-        allow read: if isPrimaryCaregiver(patientId)
-         || hasFamilyPermission(patientId, "viewPeople");
+        allow read: if resource.data.isActive == true
+  && (
+    isPrimaryCaregiver(patientId)
+    || hasFamilyPermission(patientId, "viewPeople")
+  );
 
          // All changes must go through trusted backend functions.
          allow create, update, delete: if false;
