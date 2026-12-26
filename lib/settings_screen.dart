@@ -9,7 +9,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'caregiver_session.dart';
 import 'device_info_screen.dart';
 import 'family_access_screen.dart';
-import 'voice_screen.dart';
+
 import 'main.dart';
 import 'patient_info_screen.dart';
 import 'settings_detail_screens.dart';
@@ -118,10 +118,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 25),
-
-              _voiceCard(),
-
-              const SizedBox(height: 2),
 
               _settingsGroup(),
 
@@ -341,53 +337,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const Icon(Icons.chevron_right, color: Color(0xFF80758F), size: 25),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // Voice
-  Widget _voiceCard() {
-    return InkWell(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const VoiceScreen()),
-        );
-      },
-      borderRadius: BorderRadius.circular(22),
-      child: Container(
-        padding: const EdgeInsets.all(17),
-        decoration: BoxDecoration(
-          color: lavender,
-          borderRadius: BorderRadius.circular(22),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.mic_none, color: purple, size: 29),
-            const SizedBox(width: 18),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    AppLocalizations.of(context)!.voice,
-                    style: TextStyle(
-                      color: darkPurple,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    AppLocalizations.of(context)!.voiceDescription,
-                    style: TextStyle(color: subtitle, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right, color: purple, size: 25),
           ],
         ),
       ),
