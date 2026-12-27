@@ -258,7 +258,70 @@ async function uploadPatientPhoto(patientId, photoBase64) {
     );
   }
 }
+/**
+ * Deletes a superseded patient profile photo.
+ * @param {string} patientId Patient ID.
+ * @param {string} photoPath Old photo path.
+ * @return {Promise<boolean>} Whether cleanup completed.
+ */
+async function removeOldPatientPhoto(patientId, photoPath) {
+  const prefix = `patients/${patientId}/profile/`;
+
+  const validFileName =
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.jpg$/;
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    [".", ".."].includes(patientId) ||
+    typeof photoPath !== "string" ||
+    !photoPath.startsWith(prefix) ||
+    !validFileName.test(photoPath.slice(prefix.length))
+  ) {
+    return false;
+  }
+
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIREBASE_STORAGE_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIREBASE_STORAGE_EMULATOR_HOST
+    ))
+  ) {
+    return false;
+  }
+
+  const bucketName = isEmulator ?
+    "demo-memoreye.appspot.com" :
+    "memoreye-a2047.firebasestorage.app";
+
+  try {
+    await getStorage()
+        .bucket(bucketName)
+        .file(photoPath)
+        .delete({ignoreNotFound: true});
+
+    return true;
+  } catch (error) {
+    console.error("Old patient photo cleanup failed.", {
+      photoPath: photoPath,
+      code: error.code,
+    });
+
+    return false;
+  }
+}
 module.exports = {
   normalizePatientPhoto,
   uploadPatientPhoto,
+  removeOldPatientPhoto,
 };

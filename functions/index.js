@@ -2,7 +2,10 @@ const {setGlobalOptions} = require("firebase-functions/v2");
 const {onRequest, onCall, HttpsError} =
   require("firebase-functions/v2/https");
 const {initializeApp, getApp} = require("firebase-admin/app");
-const {uploadPatientPhoto} = require("./patientPhoto");
+const {
+  uploadPatientPhoto,
+  removeOldPatientPhoto,
+} = require("./patientPhoto");
 const {getPatientProfilePhoto} =
   require("./patientPhotoAccess");
 const {getAuth} = require("firebase-admin/auth");
@@ -37,8 +40,27 @@ exports.registrationHealthCheck = onCall(() => {
 });
 
 exports.registerPrimaryCaregiver = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError("failed-precondition", "Local testing only.");
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+  process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+    !process.env.FIRESTORE_EMULATOR_HOST ||
+    !process.env.FIREBASE_AUTH_EMULATOR_HOST
+    )) ||
+  (!isEmulator && (
+    projectId !== "memoreye-a2047" ||
+    process.env.FIRESTORE_EMULATOR_HOST ||
+    process.env.FIREBASE_AUTH_EMULATOR_HOST
+  ))
+  ) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Unexpected Firebase environment.",
+    );
   }
 
   if (!request.auth) {
@@ -53,13 +75,14 @@ exports.registerPrimaryCaregiver = onCall(async (request) => {
 
   if (
     typeof fullName !== "string" ||
-    !fullName.trim() ||
-    typeof phoneE164 !== "string" ||
-    !/^\+[1-9]\d{6,14}$/.test(phoneE164) ||
-    typeof deviceId !== "string" ||
-    !deviceId.trim() ||
-    typeof activationCode !== "string" ||
-    !/^[a-f0-9]{32}$/.test(activationCode)
+  !fullName.trim() ||
+  fullName.trim().length > 150 ||
+  typeof phoneE164 !== "string" ||
+  !/^\+[1-9]\d{6,14}$/.test(phoneE164) ||
+  typeof deviceId !== "string" ||
+  !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId) ||
+  typeof activationCode !== "string" ||
+  !/^[a-f0-9]{32}$/.test(activationCode)
   ) {
     throw new HttpsError(
         "invalid-argument",
@@ -74,6 +97,13 @@ exports.registerPrimaryCaregiver = onCall(async (request) => {
     throw new HttpsError(
         "failed-precondition",
         "An email account is required.",
+    );
+  }
+
+  if (request.auth.token.email_verified !== true) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Please verify your email address first.",
     );
   }
 
@@ -596,13 +626,35 @@ function normalizeFamilyPermissions(permissions) {
     manageFamily: false,
   };
 }
-exports.createFamilyInvitation = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
+/**
+ * Verifies the Firebase environment for account operations.
+ */
+function requireAccountEnvironment() {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  const projectId = getApp().options.projectId ||
+    process.env.GCLOUD_PROJECT;
+
+  if (
+    (isEmulator && (
+      projectId !== "demo-memoreye" ||
+      !process.env.FIRESTORE_EMULATOR_HOST ||
+      !process.env.FIREBASE_AUTH_EMULATOR_HOST
+    )) ||
+    (!isEmulator && (
+      projectId !== "memoreye-a2047" ||
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST
+    ))
+  ) {
     throw new HttpsError(
         "failed-precondition",
-        "Local testing only.",
+        "Unexpected Firebase environment.",
     );
   }
+}
+exports.createFamilyInvitation = onCall(async (request) => {
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -736,12 +788,7 @@ exports.createFamilyInvitation = onCall(async (request) => {
 });
 
 exports.registerFamilyMember = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError(
-        "failed-precondition",
-        "This function is currently emulator-only.",
-    );
-  }
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -780,7 +827,12 @@ exports.registerFamilyMember = onCall(async (request) => {
         "An email account is required.",
     );
   }
-
+  if (request.auth.token.email_verified !== true) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Please verify your email address first.",
+    );
+  }
   const normalizedEmail = email.trim().toLowerCase();
 
   const invitationCodeHash = crypto
@@ -1537,12 +1589,7 @@ exports.updateFamiliarPerson = onCall({
   };
 });
 exports.updateFamilyPermissions = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError(
-        "failed-precondition",
-        "Local testing only.",
-    );
-  }
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -1619,12 +1666,7 @@ exports.updateFamilyPermissions = onCall(async (request) => {
   });
 });
 exports.removeFamilyMember = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError(
-        "failed-precondition",
-        "Local testing only.",
-    );
-  }
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -1715,12 +1757,7 @@ exports.removeFamilyMember = onCall(async (request) => {
   });
 });
 exports.revokeFamilyInvitation = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError(
-        "failed-precondition",
-        "Local testing only.",
-    );
-  }
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -1804,12 +1841,7 @@ exports.revokeFamilyInvitation = onCall(async (request) => {
   });
 });
 exports.updatePatientProfile = onCall(async (request) => {
-  if (process.env.FUNCTIONS_EMULATOR !== "true") {
-    throw new HttpsError(
-        "failed-precondition",
-        "Local testing only.",
-    );
-  }
+  requireAccountEnvironment();
 
   if (!request.auth) {
     throw new HttpsError(
@@ -2187,6 +2219,183 @@ exports.removeFamiliarPerson = onCall({
     success: true,
     alreadyRemoved: result.alreadyRemoved,
     revision: result.revision,
+    cleanupComplete: cleanupComplete,
+  };
+});
+exports.replacePatientProfilePhoto = onCall({
+  memory: "1GiB",
+  maxInstances: 3,
+  concurrency: 1,
+  timeoutSeconds: 180,
+}, async (request) => {
+  requireAccountEnvironment();
+
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+  if (
+    (isEmulator && !process.env.FIREBASE_STORAGE_EMULATOR_HOST) ||
+    (!isEmulator && process.env.FIREBASE_STORAGE_EMULATOR_HOST)
+  ) {
+    throw new HttpsError(
+        "failed-precondition",
+        "Unexpected Storage environment.",
+    );
+  }
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {
+    patientId,
+    expectedPhotoPath,
+    photoBase64,
+  } = request.data || {};
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    [".", ".."].includes(patientId) ||
+    (expectedPhotoPath !== null &&
+      (typeof expectedPhotoPath !== "string" ||
+        expectedPhotoPath.length > 512)) ||
+    typeof photoBase64 !== "string" ||
+    !photoBase64
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid photo replacement request.",
+    );
+  }
+
+  const db = getFirestore();
+  const uid = request.auth.uid;
+
+  const readAuthorizedPatient = async (transaction) => {
+    const patientRef = await requirePrimaryCaregiver(
+        transaction,
+        db,
+        uid,
+    );
+
+    if (patientRef.id !== patientId) {
+      throw new HttpsError(
+          "permission-denied",
+          "Patient access is not authorized.",
+      );
+    }
+
+    const patientSnapshot = await transaction.get(patientRef);
+
+    const sharedProfileRef = patientRef
+        .collection("sharedData")
+        .doc("profile");
+
+    const sharedSnapshot = await transaction.get(sharedProfileRef);
+
+    const currentPhotoPath =
+      patientSnapshot.data().profilePhotoPath || null;
+
+    const sharedPhotoPath = sharedSnapshot.exists ?
+      sharedSnapshot.data().profilePhotoPath || null : null;
+
+    if (currentPhotoPath !== sharedPhotoPath) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Patient photo information is inconsistent.",
+      );
+    }
+
+    if (currentPhotoPath !== expectedPhotoPath) {
+      throw new HttpsError(
+          "failed-precondition",
+          "Patient photo has changed. Please refresh.",
+      );
+    }
+
+    return {
+      patientRef: patientRef,
+      sharedProfileRef: sharedProfileRef,
+      oldPhotoPath: currentPhotoPath,
+      fullName: patientSnapshot.data().fullName,
+    };
+  };
+
+  // Check authorization before uploading.
+  const original = await db.runTransaction(
+      readAuthorizedPatient,
+  );
+
+  const uploaded = await uploadPatientPhoto(
+      patientId,
+      photoBase64,
+  );
+
+  let commitMayHaveStarted = false;
+
+  try {
+    await db.runTransaction(async (transaction) => {
+      // Recheck authorization and current photo.
+      const current = await readAuthorizedPatient(transaction);
+
+      const timestamp = FieldValue.serverTimestamp();
+
+      commitMayHaveStarted = true;
+
+      transaction.update(current.patientRef, {
+        profilePhotoPath: uploaded.path,
+        updatedAt: timestamp,
+      });
+
+      transaction.set(
+          current.sharedProfileRef,
+          {
+            fullName: current.fullName,
+            profilePhotoPath: uploaded.path,
+            updatedAt: timestamp,
+          },
+          {merge: true},
+      );
+    });
+  } catch (error) {
+    if (!commitMayHaveStarted) {
+      await uploaded.discard();
+    } else {
+      console.error("Patient photo commit requires reconciliation.", {
+        patientId: patientId,
+        photoPath: uploaded.path,
+        code: error.code,
+      });
+    }
+
+    throw error;
+  }
+
+  // Delete the old photo after confirmed database success.
+  let cleanupComplete = true;
+
+  if (original.oldPhotoPath) {
+    cleanupComplete = await removeOldPatientPhoto(
+        patientId,
+        original.oldPhotoPath,
+    );
+  }
+
+  if (!cleanupComplete) {
+    console.warn("Previous patient photo cleanup pending.", {
+      patientId: patientId,
+      photoPath: original.oldPhotoPath,
+    });
+  }
+
+  return {
+    success: true,
+    patientId: patientId,
+    profilePhotoPath: uploaded.path,
     cleanupComplete: cleanupComplete,
   };
 });

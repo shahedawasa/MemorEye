@@ -14,10 +14,7 @@ class RegistrationService {
     required String deviceId,
     required String activationCode,
   }) async {
-    final callable = _functions.httpsCallable(
-      'completePatientProfile',
-      options: HttpsCallableOptions(timeout: const Duration(seconds: 150)),
-    );
+    final callable = _functions.httpsCallable('registerPrimaryCaregiver');
 
     final result = await callable.call({
       'fullName': fullName.trim(),

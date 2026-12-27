@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import 'address_picker_screen.dart';
 import 'caregiver_session.dart';
 
+import 'package:firebase_auth/firebase_auth.dart';
+
+import 'familiar_person_photo_picker.dart';
+
 import 'package:cloud_functions/cloud_functions.dart';
 
 import 'patient_service.dart';
@@ -75,6 +79,129 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
   };
 
   static const languageMapping = {'Arabic': 'ar', 'English': 'en'};
+  Future<void> _changePatientPhoto() async {
+    if (!canEdit || !isPrimary) return;
+
+    final patientId = CaregiverSession.patientId;
+    final sessionUid = CaregiverSession.caregiverId;
+
+    if (patientId == null ||
+        sessionUid == null ||
+        FirebaseAuth.instance.currentUser?.uid != sessionUid) {
+      return;
+    }
+
+    bool sessionIsValid() {
+      return mounted &&
+          CaregiverSession.patientId == patientId &&
+          CaregiverSession.caregiverId == sessionUid &&
+          CaregiverSession.canEditPatientProfile &&
+          isPrimary &&
+          FirebaseAuth.instance.currentUser?.uid == sessionUid;
+    }
+
+    setState(() => _isSaving = true);
+
+    try {
+      final patient = await FirebaseFirestore.instance
+          .collection('patients')
+          .doc(patientId)
+          .get(const GetOptions(source: Source.server));
+
+      if (!mounted || !sessionIsValid()) return;
+
+      if (!patient.exists) {
+        throw StateError('Patient information unavailable.');
+      }
+
+      final rawPhotoPath = patient.data()?['profilePhotoPath'];
+
+      if (rawPhotoPath != null && rawPhotoPath is! String) {
+        throw StateError('Invalid patient photo information.');
+      }
+
+      final expectedPhotoPath = rawPhotoPath as String?;
+
+      final selectedPhoto = await FamiliarPersonPhotoPicker.pickSinglePhoto();
+
+      if (!mounted || selectedPhoto == null || !sessionIsValid()) return;
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: const Text('Change patient photo?'),
+            content: const Text(
+              'The selected photo will replace the current '
+              'patient profile photo.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Change photo'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (confirmed != true || !sessionIsValid()) return;
+
+      final result = await PatientService.replacePatientProfilePhoto(
+        patientId: patientId,
+        expectedPhotoPath: expectedPhotoPath,
+        photoBytes: selectedPhoto.bytes,
+      );
+
+      if (!mounted || !sessionIsValid()) return;
+
+      CaregiverSession.patientData = {
+        ...?CaregiverSession.patientData,
+        'profilePhotoPath': result['profilePhotoPath'],
+      };
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result['cleanupComplete'] == true
+                ? 'Patient photo updated successfully.'
+                : 'Photo updated. Previous photo cleanup is pending.',
+          ),
+        ),
+      );
+    } on PhotoSelectionException catch (error) {
+      if (mounted && sessionIsValid()) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } on FirebaseFunctionsException catch (error) {
+      if (mounted && sessionIsValid()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.message ?? 'Unable to update patient photo.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted && sessionIsValid()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Unable to confirm the photo update. Please refresh.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -733,9 +860,14 @@ class _PatientInfoScreenState extends State<PatientInfoScreen> {
                 ),
                 if (isPrimary) ...[
                   const SizedBox(height: 5),
-                  const Text(
-                    'Photo changes are not available yet.',
-                    style: TextStyle(color: muted, fontSize: 10),
+                  TextButton.icon(
+                    onPressed: canEdit ? _changePatientPhoto : null,
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('Change photo'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: purple,
+                      padding: EdgeInsets.zero,
+                    ),
                   ),
                 ],
               ],

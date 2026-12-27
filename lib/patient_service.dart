@@ -73,4 +73,32 @@ class PatientService {
 
     return Map<String, dynamic>.from(result.data as Map);
   }
+
+  static Future<Map<String, dynamic>> replacePatientProfilePhoto({
+    required String patientId,
+    required String? expectedPhotoPath,
+    required Uint8List photoBytes,
+  }) async {
+    final callable = _functions.httpsCallable(
+      'replacePatientProfilePhoto',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 210)),
+    );
+
+    final result = await callable.call({
+      'patientId': patientId,
+      'expectedPhotoPath': expectedPhotoPath,
+      'photoBase64': base64Encode(photoBytes),
+    });
+
+    final data = Map<String, dynamic>.from(result.data as Map);
+
+    if (data['success'] != true ||
+        data['patientId'] != patientId ||
+        data['profilePhotoPath'] is! String ||
+        data['cleanupComplete'] is! bool) {
+      throw StateError('Invalid photo replacement response.');
+    }
+
+    return data;
+  }
 }

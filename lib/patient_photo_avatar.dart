@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'patient_service.dart';
 
@@ -62,7 +63,7 @@ class _PatientPhotoAvatarState extends State<PatientPhotoAvatar> {
             return _placeholder;
           }
 
-          return _PatientPhotoContent(
+          return _PatientPhotoProfile(
             key: ValueKey('$uid:$patientId'),
             patientId: patientId,
             uid: uid,
@@ -70,6 +71,64 @@ class _PatientPhotoAvatarState extends State<PatientPhotoAvatar> {
           );
         },
       ),
+    );
+  }
+}
+
+class _PatientPhotoProfile extends StatefulWidget {
+  final String patientId;
+  final String uid;
+  final Widget placeholder;
+
+  const _PatientPhotoProfile({
+    super.key,
+    required this.patientId,
+    required this.uid,
+    required this.placeholder,
+  });
+
+  @override
+  State<_PatientPhotoProfile> createState() => _PatientPhotoProfileState();
+}
+
+class _PatientPhotoProfileState extends State<_PatientPhotoProfile> {
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _profileStream =
+      FirebaseFirestore.instance
+          .collection('patients')
+          .doc(widget.patientId)
+          .collection('sharedData')
+          .doc('profile')
+          .snapshots(includeMetadataChanges: true);
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _profileStream,
+      builder: (context, snapshot) {
+        final document = snapshot.data;
+
+        if (FirebaseAuth.instance.currentUser?.uid != widget.uid ||
+            snapshot.hasError ||
+            document == null ||
+            !document.exists ||
+            document.metadata.isFromCache ||
+            document.metadata.hasPendingWrites) {
+          return widget.placeholder;
+        }
+
+        final photoPath = document.data()?['profilePhotoPath'];
+
+        if (photoPath is! String || photoPath.isEmpty) {
+          return widget.placeholder;
+        }
+
+        return _PatientPhotoContent(
+          key: ValueKey('${widget.uid}:${widget.patientId}:$photoPath'),
+          patientId: widget.patientId,
+          uid: widget.uid,
+          placeholder: widget.placeholder,
+        );
+      },
     );
   }
 }

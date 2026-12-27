@@ -168,6 +168,50 @@ class _SignupScreenState extends State<SignupScreen> {
       );
 
       if (!userDoc.exists) {
+        await user.reload();
+
+        final refreshedUser = FirebaseAuth.instance.currentUser;
+
+        if (refreshedUser == null || refreshedUser.uid != user.uid) {
+          throw StateError('Authentication failed.');
+        }
+
+        if (!refreshedUser.emailVerified) {
+          await refreshedUser.sendEmailVerification();
+
+          if (!mounted) return;
+
+          await showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (dialogContext) {
+              return AlertDialog(
+                title: Text(
+                  getText('Verify your email', 'تأكيد البريد الإلكتروني'),
+                ),
+                content: Text(
+                  getText(
+                    'We sent a verification link to your email. '
+                        'Open the link, then return and press Create account again.',
+                    'أرسلنا رابط تأكيد إلى بريدك الإلكتروني. '
+                        'افتح الرابط ثم ارجع واضغط على إنشاء الحساب مرة أخرى.',
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(getText('OK', 'حسناً')),
+                  ),
+                ],
+              );
+            },
+          );
+
+          return;
+        }
+
+        await refreshedUser.getIdToken(true);
+
         if (registeringAsPrimary) {
           final result = await RegistrationService.registerPrimaryCaregiver(
             fullName: name,

@@ -55,7 +55,689 @@ async function callFunction(
     body: await response.json(),
   };
 }
+async function testPrimaryRegistration() {
+  const { getAuth } = requireFromFunctions("firebase-admin/auth");
+  const { randomBytes, createHash } = require("node:crypto");
 
+  const adminAuth = getAuth(app);
+
+  const deviceId = `TEST-${randomUUID()}`;
+  const activationCode = randomBytes(16).toString("hex");
+
+  const activationCodeHash = createHash("sha256")
+    .update(activationCode)
+    .digest("hex");
+
+  const deviceRef = db.collection("devices").doc(deviceId);
+  const credentialRef = db.collection("deviceCredentials").doc(deviceId);
+
+  await deviceRef.set({
+    isActive: true,
+    registrationStatus: "unregistered",
+    patientId: null,
+  });
+
+  await credentialRef.set({
+    activationCodeHash,
+    usedAt: null,
+  });
+
+  const password = "LocalTest123!";
+
+  const account = await adminAuth.createUser({
+    email: `registration-${randomUUID()}@example.com`,
+    password,
+    emailVerified: false,
+  });
+
+  const secondAccount = await adminAuth.createUser({
+    email: `registration-${randomUUID()}@example.com`,
+    password,
+    emailVerified: true,
+  });
+
+  const signIn = async (email) => {
+    const response = await fetch(
+      "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-api-key",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email,
+          password,
+          returnSecureToken: true,
+        }),
+      },
+    );
+
+    assert.equal(response.ok, true);
+
+    const data = await response.json();
+
+    return data.idToken;
+  };
+
+  const register = (data, token) =>
+    callFunction(data, token, "registerPrimaryCaregiver");
+
+  const registrationPayload = {
+    fullName: "Test New Caregiver",
+    phoneE164: "+962790000111",
+    deviceId,
+    activationCode,
+  };
+
+  // 1. Unauthenticated registration
+  const unauthenticated = await register(registrationPayload);
+
+  assert.equal(unauthenticated.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated registration rejected");
+
+  // 2. Unverified email
+  const unverifiedToken = await signIn(account.email);
+
+  const unverified = await register(registrationPayload, unverifiedToken);
+
+  assert.equal(unverified.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Unverified email rejected");
+
+  // Simulate successful email verification.
+  await adminAuth.updateUser(account.uid, {
+    emailVerified: true,
+  });
+
+  const verifiedToken = await signIn(account.email);
+
+  // 3. Invalid device ID
+  const invalidDevice = await register(
+    {
+      ...registrationPayload,
+      deviceId: "../invalid",
+    },
+    verifiedToken,
+  );
+
+  assert.equal(invalidDevice.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Invalid device ID rejected");
+
+  // 4. Incorrect activation code
+  const invalidCode = await register(
+    {
+      ...registrationPayload,
+      activationCode: randomBytes(16).toString("hex"),
+    },
+    verifiedToken,
+  );
+
+  assert.equal(invalidCode.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Incorrect activation code rejected");
+
+  // 5. Failed requests leave no partial records.
+  const accountRef = db.collection("users").doc(account.uid);
+
+  assert.equal((await accountRef.get()).exists, false);
+
+  assert.equal(
+    (await deviceRef.get()).data().registrationStatus,
+    "unregistered",
+  );
+
+  assert.equal((await credentialRef.get()).data().usedAt, null);
+
+  const orphanPatients = await db
+    .collection("patients")
+    .where("primaryCaregiverUid", "==", account.uid)
+    .get();
+
+  assert.equal(orphanPatients.empty, true);
+
+  console.log("PASS: Failed registration preserved database state");
+
+  // 6. Successful registration
+  const registered = await register(registrationPayload, verifiedToken);
+
+  assert.equal(registered.ok, true, JSON.stringify(registered.body));
+
+  assert.equal(registered.body.result.success, true);
+  assert.equal(registered.body.result.uid, account.uid);
+  assert.equal(registered.body.result.profileCompleted, false);
+
+  console.log("PASS: Primary caregiver registered successfully");
+
+  // 7. Verify user and patient linkage.
+  const registeredUser = (await accountRef.get()).data();
+
+  const registeredPatientRef = db
+    .collection("patients")
+    .doc(registeredUser.patientId);
+
+  const registeredPatient = (await registeredPatientRef.get()).data();
+
+  assert.equal(registeredUser.role, "caregiver");
+  assert.equal(registeredUser.isActive, true);
+
+  assert.equal(registeredPatient.primaryCaregiverUid, account.uid);
+
+  console.log("PASS: User and patient linked correctly");
+
+  // 8. Verify caregiver assignment.
+  const assignment = (
+    await registeredPatientRef
+      .collection("caregiverAssignments")
+      .doc(account.uid)
+      .get()
+  ).data();
+
+  assert.equal(assignment.role, "primary");
+  assert.equal(assignment.caregiverId, account.uid);
+  assert.equal(assignment.isActive, true);
+
+  console.log("PASS: Primary caregiver assignment created");
+
+  // 9. Verify device and activation credential.
+  const registeredDevice = (await deviceRef.get()).data();
+  const usedCredential = (await credentialRef.get()).data();
+
+  assert.equal(registeredDevice.patientId, registeredUser.patientId);
+
+  assert.equal(registeredDevice.registrationStatus, "registered");
+
+  assert.equal(usedCredential.usedByUid, account.uid);
+  assert.ok(usedCredential.usedAt);
+
+  console.log("PASS: Device linked and activation code consumed");
+
+  // 10. Duplicate registration
+  const duplicate = await register(registrationPayload, verifiedToken);
+
+  assert.equal(duplicate.body.error?.status, "ALREADY_EXISTS");
+
+  console.log("PASS: Duplicate caregiver registration rejected");
+
+  // 11. Another user cannot reuse the activation code.
+  const secondToken = await signIn(secondAccount.email);
+
+  const reusedCode = await register(registrationPayload, secondToken);
+
+  assert.equal(reusedCode.body.error?.status, "FAILED_PRECONDITION");
+
+  assert.equal(
+    (await db.collection("users").doc(secondAccount.uid).get()).exists,
+    false,
+  );
+
+  console.log("PASS: Activation code reuse denied");
+}
+async function testFamilyInvitations(
+  caregiverToken,
+  existingFamilyToken,
+  patientId,
+) {
+  const { getAuth } = requireFromFunctions("firebase-admin/auth");
+
+  const adminAuth = getAuth(app);
+  const password = "LocalTest123!";
+
+  const invitedAccount = await adminAuth.createUser({
+    email: `invited-${randomUUID()}@example.com`,
+    password,
+    emailVerified: false,
+  });
+
+  const otherAccount = await adminAuth.createUser({
+    email: `other-${randomUUID()}@example.com`,
+    password,
+    emailVerified: true,
+  });
+
+  const signIn = async (email) => {
+    const response = await fetch(
+      "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-api-key",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email,
+          password,
+          returnSecureToken: true,
+        }),
+      },
+    );
+
+    assert.equal(response.ok, true);
+    return (await response.json()).idToken;
+  };
+
+  const createInvitation = (data, token) =>
+    callFunction(data, token, "createFamilyInvitation");
+
+  const registerFamily = (data, token) =>
+    callFunction(data, token, "registerFamilyMember");
+
+  const revokeInvitation = (data, token) =>
+    callFunction(data, token, "revokeFamilyInvitation");
+
+  const permissions = {
+    viewPatientProfile: true,
+    viewPeople: true,
+    viewLocation: false,
+    voiceNotes: false,
+    viewAlerts: true,
+    viewPatientInfo: false,
+    sendEmergency: true,
+  };
+
+  const invitationPayload = {
+    invitedEmail: invitedAccount.email,
+    relationshipToPatient: "Daughter",
+    permissions,
+  };
+
+  // 1. Unauthenticated invitation creation
+  const unauthenticated = await createInvitation(invitationPayload);
+
+  assert.equal(unauthenticated.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated invitation denied");
+
+  // 2. Family cannot create invitations.
+  const unauthorized = await createInvitation(
+    invitationPayload,
+    existingFamilyToken,
+  );
+
+  assert.equal(unauthorized.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family invitation creation denied");
+
+  // 3. Privilege escalation rejected.
+  const invalidPermissions = await createInvitation(
+    {
+      ...invitationPayload,
+      permissions: {
+        ...permissions,
+        manageFamily: true,
+      },
+    },
+    caregiverToken,
+  );
+
+  assert.equal(invalidPermissions.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Invalid invitation permissions rejected");
+
+  // 4. Successful invitation creation
+  const invitationResult = await createInvitation(
+    invitationPayload,
+    caregiverToken,
+  );
+
+  assert.equal(
+    invitationResult.ok,
+    true,
+    JSON.stringify(invitationResult.body),
+  );
+
+  const invitation = invitationResult.body.result;
+
+  assert.match(invitation.invitationCode, /^[a-f0-9]{32}$/);
+
+  const invitationRef = db
+    .collection("familyInvitations")
+    .doc(invitation.invitationId);
+
+  const storedInvitation = (await invitationRef.get()).data();
+
+  assert.equal(storedInvitation.patientId, patientId);
+  assert.equal(storedInvitation.status, "pending");
+  assert.equal(storedInvitation.invitedEmail, invitedAccount.email);
+  assert.equal(storedInvitation.invitationCode, undefined);
+  assert.match(storedInvitation.invitationCodeHash, /^[a-f0-9]{64}$/);
+  assert.ok(storedInvitation.expiresAt.toMillis() > Date.now());
+
+  console.log("PASS: Invitation created and code stored as hash");
+
+  const familyPayload = {
+    fullName: "New Family Member",
+    phoneE164: "+962790000112",
+    invitationCode: invitation.invitationCode,
+  };
+
+  // 5. Unverified invited email rejected.
+  const unverifiedToken = await signIn(invitedAccount.email);
+
+  const unverified = await registerFamily(familyPayload, unverifiedToken);
+
+  assert.equal(unverified.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Unverified family email denied");
+
+  // 6. Wrong email rejected.
+  const otherToken = await signIn(otherAccount.email);
+
+  const wrongEmail = await registerFamily(familyPayload, otherToken);
+
+  assert.equal(wrongEmail.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Invitation email mismatch denied");
+
+  // Simulate successful email verification.
+  await adminAuth.updateUser(invitedAccount.uid, {
+    emailVerified: true,
+  });
+
+  const invitedToken = await signIn(invitedAccount.email);
+
+  // 7. Invalid invitation code
+  const invalidCode = await registerFamily(
+    {
+      ...familyPayload,
+      invitationCode: randomUUID().replace(/-/g, ""),
+    },
+    invitedToken,
+  );
+
+  assert.equal(invalidCode.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Invalid invitation code denied");
+
+  // 8. Failed registration leaves invitation available.
+  assert.equal((await invitationRef.get()).data().status, "pending");
+
+  assert.equal(
+    (await db.collection("users").doc(invitedAccount.uid).get()).exists,
+    false,
+  );
+
+  console.log("PASS: Failed registration preserved invitation");
+
+  // 9. Successful family registration
+  const registration = await registerFamily(familyPayload, invitedToken);
+
+  assert.equal(registration.ok, true, JSON.stringify(registration.body));
+
+  assert.equal(registration.body.result.role, "family");
+  assert.equal(registration.body.result.patientId, patientId);
+
+  console.log("PASS: Family member registered successfully");
+
+  // 10. Membership and permissions
+  const familyUser = (
+    await db.collection("users").doc(invitedAccount.uid).get()
+  ).data();
+
+  const membership = (
+    await db
+      .collection("patients")
+      .doc(patientId)
+      .collection("familyMembers")
+      .doc(invitedAccount.uid)
+      .get()
+  ).data();
+
+  assert.equal(familyUser.role, "family");
+  assert.equal(familyUser.patientId, patientId);
+  assert.equal(membership.isActive, true);
+  assert.equal(membership.permissions.viewPeople, true);
+  assert.equal(membership.permissions.viewLocation, false);
+  assert.equal(membership.permissions.manageFamily, false);
+  assert.equal(membership.permissions.editPatientProfile, false);
+
+  console.log("PASS: Family permissions assigned correctly");
+
+  // 11. Invitation consumed
+  const usedInvitation = (await invitationRef.get()).data();
+
+  assert.equal(usedInvitation.status, "used");
+  assert.equal(usedInvitation.usedByUid, invitedAccount.uid);
+  assert.ok(usedInvitation.usedAt);
+
+  const reused = await registerFamily(familyPayload, otherToken);
+
+  assert.equal(reused.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Invitation reuse denied");
+
+  // 12. Create invitation for revocation test.
+  const revokeResult = await createInvitation(
+    {
+      ...invitationPayload,
+      invitedEmail: otherAccount.email,
+    },
+    caregiverToken,
+  );
+
+  assert.equal(revokeResult.ok, true);
+
+  const revokeTarget = revokeResult.body.result;
+
+  const deniedRevoke = await revokeInvitation(
+    { invitationId: revokeTarget.invitationId },
+    invitedToken,
+  );
+
+  assert.equal(deniedRevoke.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family invitation revocation denied");
+
+  // 13. Authorized revocation
+  const revoked = await revokeInvitation(
+    { invitationId: revokeTarget.invitationId },
+    caregiverToken,
+  );
+
+  assert.equal(revoked.ok, true);
+
+  assert.equal(
+    (
+      await db
+        .collection("familyInvitations")
+        .doc(revokeTarget.invitationId)
+        .get()
+    ).data().status,
+    "revoked",
+  );
+
+  console.log("PASS: Invitation revoked successfully");
+
+  // 14. Revoked invitation cannot be used.
+  const revokedRegistration = await registerFamily(
+    {
+      ...familyPayload,
+      invitationCode: revokeTarget.invitationCode,
+    },
+    otherToken,
+  );
+
+  assert.equal(revokedRegistration.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Revoked invitation cannot be used");
+
+  // 15. Expired invitation cannot be used.
+  const expiryResult = await createInvitation(
+    {
+      ...invitationPayload,
+      invitedEmail: otherAccount.email,
+    },
+    caregiverToken,
+  );
+
+  assert.equal(expiryResult.ok, true);
+
+  const expiryTarget = expiryResult.body.result;
+
+  await db
+    .collection("familyInvitations")
+    .doc(expiryTarget.invitationId)
+    .update({
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+  const expiredRegistration = await registerFamily(
+    {
+      ...familyPayload,
+      invitationCode: expiryTarget.invitationCode,
+    },
+    otherToken,
+  );
+
+  assert.equal(expiredRegistration.body.error?.status, "DEADLINE_EXCEEDED");
+
+  console.log("PASS: Expired invitation rejected");
+  // Family permissions and removal tests
+  const familyUid = invitedAccount.uid;
+
+  const membershipRef = db
+    .collection("patients")
+    .doc(patientId)
+    .collection("familyMembers")
+    .doc(familyUid);
+
+  const familyUserRef = db.collection("users").doc(familyUid);
+
+  const updatePermissions = (data, token) =>
+    callFunction(data, token, "updateFamilyPermissions");
+
+  const removeFamily = (data, token) =>
+    callFunction(data, token, "removeFamilyMember");
+
+  const newPermissions = {
+    ...permissions,
+    viewPatientProfile: false,
+    viewPeople: false,
+    viewLocation: true,
+  };
+
+  const permissionPayload = {
+    familyUid,
+    permissions: newPermissions,
+  };
+
+  // 1. Unauthenticated permission update
+  const unauthenticatedUpdate = await updatePermissions(permissionPayload);
+
+  assert.equal(unauthenticatedUpdate.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated permission update denied");
+
+  // 2. Family member cannot change permissions.
+  const deniedUpdate = await updatePermissions(
+    permissionPayload,
+    existingFamilyToken,
+  );
+
+  assert.equal(deniedUpdate.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family permission modification denied");
+
+  // 3. Privilege escalation rejected.
+  const invalidUpdate = await updatePermissions(
+    {
+      familyUid,
+      permissions: {
+        ...newPermissions,
+        manageFamily: true,
+      },
+    },
+    caregiverToken,
+  );
+
+  assert.equal(invalidUpdate.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Permission escalation rejected");
+
+  // 4. Successful permission update
+  const updated = await updatePermissions(permissionPayload, caregiverToken);
+
+  assert.equal(updated.ok, true, JSON.stringify(updated.body));
+
+  const updatedMembership = (await membershipRef.get()).data();
+
+  assert.equal(updatedMembership.permissions.viewPeople, false);
+  assert.equal(updatedMembership.permissions.viewLocation, true);
+  assert.equal(updatedMembership.permissions.viewPatientProfile, false);
+  assert.equal(updatedMembership.permissions.manageFamily, false);
+
+  console.log("PASS: Family permissions updated");
+
+  // 5. Revoked photo permission is enforced.
+  const deniedPhoto = await callFunction(
+    { patientId },
+    invitedToken,
+    "getPatientProfilePhoto",
+  );
+
+  assert.equal(deniedPhoto.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Updated photo permission enforced");
+
+  // 6. Unauthenticated removal
+  const unauthenticatedRemoval = await removeFamily({
+    familyUid,
+  });
+
+  assert.equal(unauthenticatedRemoval.body.error?.status, "UNAUTHENTICATED");
+
+  console.log("PASS: Unauthenticated family removal denied");
+
+  // 7. Family cannot remove another family member.
+  const unauthorizedRemoval = await removeFamily(
+    { familyUid },
+    existingFamilyToken,
+  );
+
+  assert.equal(unauthorizedRemoval.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Unauthorized family removal denied");
+
+  // 8. Authorized removal
+  const removed = await removeFamily({ familyUid }, caregiverToken);
+
+  assert.equal(removed.ok, true, JSON.stringify(removed.body));
+
+  assert.equal((await membershipRef.get()).data().isActive, false);
+
+  assert.equal((await familyUserRef.get()).data().isActive, false);
+
+  console.log("PASS: Family membership and account deactivated");
+
+  // 9. Removed family cannot access patient photo.
+  const removedAccess = await callFunction(
+    { patientId },
+    invitedToken,
+    "getPatientProfilePhoto",
+  );
+
+  assert.equal(removedAccess.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Removed family member access denied");
+
+  // 10. Removed membership cannot be updated.
+  const inactiveUpdate = await updatePermissions(
+    permissionPayload,
+    caregiverToken,
+  );
+
+  assert.equal(inactiveUpdate.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Inactive family permission update denied");
+
+  // 11. Duplicate removal handled safely.
+  const repeatedRemoval = await removeFamily({ familyUid }, caregiverToken);
+
+  assert.equal(repeatedRemoval.ok, true);
+  assert.equal(repeatedRemoval.body.result.alreadyRemoved, true);
+
+  console.log("PASS: Duplicate family removal safely handled");
+}
 async function main() {
   const authResponse = await fetch(
     "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo-api-key",
@@ -1021,6 +1703,256 @@ async function main() {
   assert.equal(retryRemoval.body.result.cleanupComplete, true);
 
   console.log("PASS: Duplicate removal safely handled");
+  await testPrimaryRegistration();
+  await testFamilyInvitations(token, familyToken, patientId);
+  // Patient profile update tests
+  const patientBeforeUpdate = (await patientRef.get()).data();
+
+  const locationBeforeUpdate = (await locationRef.get()).data();
+
+  const oldPatientPhotoPath = patientBeforeUpdate.profilePhotoPath;
+
+  assert.ok(oldPatientPhotoPath);
+
+  const patientUpdatePayload = {
+    ...payload,
+    fullName: "Updated Test Patient",
+    address: "Updated Test Address",
+  };
+
+  const updatePatient = (data, authToken) =>
+    callFunction(data, authToken, "updatePatientProfile");
+
+  // 1. Unauthenticated update
+  const unauthenticatedPatientUpdate =
+    await updatePatient(patientUpdatePayload);
+
+  assert.equal(
+    unauthenticatedPatientUpdate.body.error?.status,
+    "UNAUTHENTICATED",
+  );
+
+  console.log("PASS: Unauthenticated patient update denied");
+
+  // 2. Family update denied
+  const familyPatientUpdate = await updatePatient(
+    patientUpdatePayload,
+    familyToken,
+  );
+
+  assert.equal(familyPatientUpdate.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family patient update denied");
+
+  // 3. Invalid birth date
+  const invalidBirthDate = await updatePatient(
+    {
+      ...patientUpdatePayload,
+      dateOfBirth: "1958-02-30",
+    },
+    token,
+  );
+
+  assert.equal(invalidBirthDate.body.error?.status, "INVALID_ARGUMENT");
+
+  console.log("PASS: Invalid patient birth date rejected");
+
+  // 4. Successful patient information update
+  const patientUpdateResult = await updatePatient(patientUpdatePayload, token);
+
+  assert.equal(
+    patientUpdateResult.ok,
+    true,
+    JSON.stringify(patientUpdateResult.body),
+  );
+
+  const patientAfterUpdate = (await patientRef.get()).data();
+
+  const sharedPatientProfileRef = patientRef
+    .collection("sharedData")
+    .doc("profile");
+
+  const sharedPatientInfoRef = patientRef
+    .collection("sharedData")
+    .doc("personalInfo");
+
+  assert.equal(patientAfterUpdate.fullName, patientUpdatePayload.fullName);
+
+  assert.equal(
+    (await sharedPatientProfileRef.get()).data().fullName,
+    patientUpdatePayload.fullName,
+  );
+
+  assert.equal(
+    (await sharedPatientInfoRef.get()).data().address,
+    patientUpdatePayload.address,
+  );
+
+  console.log("PASS: Patient information updated and synchronized");
+
+  // 5. Preserve photo and location
+  assert.equal(patientAfterUpdate.profilePhotoPath, oldPatientPhotoPath);
+
+  assert.deepEqual((await locationRef.get()).data(), locationBeforeUpdate);
+
+  assert.equal((await bucket.file(oldPatientPhotoPath).exists())[0], true);
+
+  console.log("PASS: Existing patient photo and location preserved");
+
+  // Patient photo replacement tests
+  const newPatientPhoto = await sharp({
+    create: {
+      width: 150,
+      height: 150,
+      channels: 3,
+      background: "#47A878",
+    },
+  })
+    .png()
+    .toBuffer();
+
+  const patientPhotoPayload = {
+    patientId,
+    expectedPhotoPath: oldPatientPhotoPath,
+    photoBase64: newPatientPhoto.toString("base64"),
+  };
+
+  const replacePatientPhoto = (data, authToken) =>
+    callFunction(data, authToken, "replacePatientProfilePhoto");
+
+  // 6. Unauthenticated replacement
+  const unauthenticatedPhotoChange =
+    await replacePatientPhoto(patientPhotoPayload);
+
+  assert.equal(
+    unauthenticatedPhotoChange.body.error?.status,
+    "UNAUTHENTICATED",
+  );
+
+  console.log("PASS: Unauthenticated patient photo replacement denied");
+
+  // 7. Family replacement denied
+  const familyPhotoChange = await replacePatientPhoto(
+    patientPhotoPayload,
+    familyToken,
+  );
+
+  assert.equal(familyPhotoChange.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Family patient photo replacement denied");
+
+  // 8. Cross-patient replacement denied
+  const crossPatientPhotoChange = await replacePatientPhoto(
+    {
+      ...patientPhotoPayload,
+      patientId: otherPatientId,
+    },
+    token,
+  );
+
+  assert.equal(crossPatientPhotoChange.body.error?.status, "PERMISSION_DENIED");
+
+  console.log("PASS: Cross-patient photo replacement denied");
+
+  // 9. Invalid image
+  const invalidPatientPhoto = await replacePatientPhoto(
+    {
+      ...patientPhotoPayload,
+      photoBase64: Buffer.from("invalid photo").toString("base64"),
+    },
+    token,
+  );
+
+  assert.equal(invalidPatientPhoto.body.error?.status, "INVALID_ARGUMENT");
+
+  assert.equal(
+    (await patientRef.get()).data().profilePhotoPath,
+    oldPatientPhotoPath,
+  );
+
+  assert.equal((await bucket.file(oldPatientPhotoPath).exists())[0], true);
+
+  console.log("PASS: Invalid replacement preserved original patient photo");
+
+  // 10. Stale photo path
+  const stalePatientPhoto = await replacePatientPhoto(
+    {
+      ...patientPhotoPayload,
+      expectedPhotoPath: null,
+    },
+    token,
+  );
+
+  assert.equal(stalePatientPhoto.body.error?.status, "FAILED_PRECONDITION");
+
+  console.log("PASS: Stale patient photo replacement rejected");
+
+  // 11. Successful replacement
+  const patientPhotoResult = await replacePatientPhoto(
+    patientPhotoPayload,
+    token,
+  );
+
+  assert.equal(
+    patientPhotoResult.ok,
+    true,
+    JSON.stringify(patientPhotoResult.body),
+  );
+
+  const newPatientPhotoPath = patientPhotoResult.body.result.profilePhotoPath;
+
+  assert.notEqual(newPatientPhotoPath, oldPatientPhotoPath);
+
+  assert.equal(patientPhotoResult.body.result.cleanupComplete, true);
+
+  assert.equal(
+    (await patientRef.get()).data().profilePhotoPath,
+    newPatientPhotoPath,
+  );
+
+  assert.equal(
+    (await sharedPatientProfileRef.get()).data().profilePhotoPath,
+    newPatientPhotoPath,
+  );
+
+  console.log("PASS: New patient photo uploaded and synchronized");
+
+  // 12. Old photo cleanup
+  assert.equal((await bucket.file(oldPatientPhotoPath).exists())[0], false);
+
+  assert.equal((await bucket.file(newPatientPhotoPath).exists())[0], true);
+
+  console.log("PASS: Old patient photo removed");
+
+  // 13. Retrieve replacement photo securely
+  const retrievedPatientPhoto = await callFunction(
+    { patientId },
+    token,
+    "getPatientProfilePhoto",
+  );
+
+  assert.equal(retrievedPatientPhoto.ok, true);
+
+  const [newPatientPhotoBytes] = await bucket
+    .file(newPatientPhotoPath)
+    .download();
+
+  assert.deepEqual(
+    Buffer.from(retrievedPatientPhoto.body.result.photoBase64, "base64"),
+    newPatientPhotoBytes,
+  );
+
+  console.log("PASS: Replacement patient photo retrieved securely");
+
+  // 14. Other patient data preserved.
+  assert.equal(
+    (await patientRef.get()).data().fullName,
+    patientUpdatePayload.fullName,
+  );
+
+  assert.deepEqual((await locationRef.get()).data(), locationBeforeUpdate);
+
+  console.log("PASS: Patient information preserved during photo replacement");
   console.log("\nALL INTEGRATION TESTS PASSED");
 }
 
