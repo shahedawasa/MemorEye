@@ -498,43 +498,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _quickAccessSection() {
     final cards = <Widget>[
-      if (session.CaregiverSession.canViewLocation)
-        _quickAccessCard(
-          icon: Icons.location_on_outlined,
-          title: 'Location',
-          onTap: () => _openProtectedScreen(
-            allowed: session.CaregiverSession.canViewLocation,
-            screen: const LocationScreen(),
-          ),
-        ),
-
-      if (session.CaregiverSession.isPrimaryCaregiver)
+      if (session.CaregiverSession.isPrimaryCaregiver ||
+          session.CaregiverSession.isFamilyMember)
         _quickAccessCard(
           icon: Icons.person_outline,
-          title: 'Caregiver Info',
+          title: 'My Profile',
           onTap: () => _openProtectedScreen(
-            allowed: session.CaregiverSession.isPrimaryCaregiver,
+            allowed:
+                session.CaregiverSession.isPrimaryCaregiver ||
+                session.CaregiverSession.isFamilyMember,
             screen: const CaregiverInfoScreen(),
-          ),
-        ),
-
-      if (session.CaregiverSession.canViewAlerts)
-        _quickAccessCard(
-          icon: Icons.notifications_none,
-          title: 'Alerts',
-          onTap: () => _openProtectedScreen(
-            allowed: session.CaregiverSession.canViewAlerts,
-            screen: const NotificationsScreen(),
-          ),
-        ),
-
-      if (session.CaregiverSession.canViewPatientInfo)
-        _quickAccessCard(
-          icon: Icons.description_outlined,
-          title: 'Patient info',
-          onTap: () => _openProtectedScreen(
-            allowed: session.CaregiverSession.canViewPatientInfo,
-            screen: const PatientInfoScreen(),
           ),
         ),
     ];

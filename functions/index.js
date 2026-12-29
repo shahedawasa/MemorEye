@@ -3,6 +3,11 @@ const {onRequest, onCall, HttpsError} =
   require("firebase-functions/v2/https");
 const {initializeApp, getApp} = require("firebase-admin/app");
 const {
+  getCaregiverPhotoFile,
+  uploadCaregiverPhoto,
+  removeCaregiverPhoto,
+} = require("./caregiverProfilePhoto");
+const {
   uploadPatientPhoto,
   removeOldPatientPhoto,
 } = require("./patientPhoto");
@@ -2396,6 +2401,519 @@ exports.replacePatientProfilePhoto = onCall({
     success: true,
     patientId: patientId,
     profilePhotoPath: uploaded.path,
+    cleanupComplete: cleanupComplete,
+  };
+});
+/**
+ * Verifies an active caregiver or family account.
+ * @param {Object} transaction Firestore transaction.
+ * @param {string} uid Authenticated user ID.
+ * @return {Promise<Object>} Authorized account context.
+ */
+async function requireOwnCaregiverProfile(transaction, uid) {
+  const db = getFirestore();
+  const userRef = db.collection("users").doc(uid);
+  const userDoc = await transaction.get(userRef);
+
+  if (!userDoc.exists || userDoc.data().isActive !== true) {
+    throw new HttpsError("permission-denied", "Account is inactive.");
+  }
+
+  const userData = userDoc.data();
+  const patientId = userData.patientId;
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/")
+  ) {
+    throw new HttpsError("failed-precondition", "Patient not linked.");
+  }
+
+  const patientRef = db.collection("patients").doc(patientId);
+  const patientDoc = await transaction.get(patientRef);
+
+  if (!patientDoc.exists || patientDoc.data().isActive !== true) {
+    throw new HttpsError("permission-denied", "Patient is inactive.");
+  }
+
+  let membershipRef;
+  let membershipData;
+
+  if (userData.role === "caregiver") {
+    membershipRef = patientRef
+        .collection("caregiverAssignments")
+        .doc(uid);
+
+    const membershipDoc = await transaction.get(membershipRef);
+    membershipData = membershipDoc.data();
+
+    if (
+      userData.profileCompleted !== true ||
+      patientDoc.data().primaryCaregiverUid !== uid ||
+      !membershipData ||
+      membershipData.isActive !== true ||
+      membershipData.caregiverId !== uid ||
+      membershipData.role !== "primary"
+    ) {
+      throw new HttpsError("permission-denied", "Invalid assignment.");
+    }
+  } else if (userData.role === "family") {
+    membershipRef = patientRef
+        .collection("familyMembers")
+        .doc(uid);
+
+    const membershipDoc = await transaction.get(membershipRef);
+    membershipData = membershipDoc.data();
+
+    if (
+      !membershipData ||
+      membershipData.isActive !== true ||
+      membershipData.userId !== uid
+    ) {
+      throw new HttpsError("permission-denied", "Invalid membership.");
+    }
+  } else {
+    throw new HttpsError("permission-denied", "Invalid account role.");
+  }
+
+  return {
+    userRef: userRef,
+    userData: userData,
+    membershipRef: membershipRef,
+    membershipData: membershipData,
+  };
+}
+
+exports.getMyCaregiverProfile = onCall(async (request) => {
+  requireAccountEnvironment();
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const uid = request.auth.uid;
+
+  return getFirestore().runTransaction(async (transaction) => {
+    const {userData, membershipData} =
+      await requireOwnCaregiverProfile(transaction, uid);
+
+    return {
+      success: true,
+      uid: uid,
+      fullName: userData.fullName || "",
+      email: request.auth.token.email || "",
+      emailVerified: request.auth.token.email_verified === true,
+      phoneE164: userData.phoneE164 || "",
+      role: userData.role === "caregiver" ? "primary" : "family",
+      relationshipToPatient:
+        membershipData.relationshipToPatient || "",
+      dateOfBirth: userData.dateOfBirth || null,
+      gender: userData.gender || null,
+      address: userData.address || "",
+      profilePhotoPath: userData.profilePhotoPath || null,
+    };
+  });
+});
+exports.updateMyCaregiverProfile = onCall(async (request) => {
+  requireAccountEnvironment();
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const data = request.data;
+
+  const allowedFields = [
+    "fullName",
+    "dateOfBirth",
+    "gender",
+    "address",
+  ];
+
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    Object.keys(data).length === 0 ||
+    Object.keys(data).some((key) => !allowedFields.includes(key))
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid profile fields.",
+    );
+  }
+
+  const updates = {};
+
+  // Full name
+  if (Object.hasOwn(data, "fullName")) {
+    if (
+      typeof data.fullName !== "string" ||
+      !data.fullName.trim() ||
+      data.fullName.trim().length > 150
+    ) {
+      throw new HttpsError(
+          "invalid-argument",
+          "Invalid full name.",
+      );
+    }
+
+    updates.fullName = data.fullName.trim();
+  }
+
+  // Optional date of birth
+  if (Object.hasOwn(data, "dateOfBirth")) {
+    if (data.dateOfBirth === null) {
+      updates.dateOfBirth = null;
+    } else {
+      const value = data.dateOfBirth;
+
+      if (
+        typeof value !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(value)
+      ) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Invalid date of birth.",
+        );
+      }
+
+      const date = new Date(`${value}T00:00:00.000Z`);
+
+      if (
+        Number.isNaN(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== value ||
+        value < "1920-01-01" ||
+        value > new Date().toISOString().slice(0, 10)
+      ) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Invalid date of birth.",
+        );
+      }
+
+      updates.dateOfBirth = value;
+    }
+  }
+
+  // Optional gender
+  if (Object.hasOwn(data, "gender")) {
+    if (
+      data.gender !== null &&
+      !["male", "female"].includes(data.gender)
+    ) {
+      throw new HttpsError(
+          "invalid-argument",
+          "Invalid gender.",
+      );
+    }
+
+    updates.gender = data.gender;
+  }
+
+  // Optional address
+  if (Object.hasOwn(data, "address")) {
+    if (
+      typeof data.address !== "string" ||
+      data.address.trim().length > 500
+    ) {
+      throw new HttpsError(
+          "invalid-argument",
+          "Invalid address.",
+      );
+    }
+
+    updates.address = data.address.trim();
+  }
+
+  const uid = request.auth.uid;
+  const db = getFirestore();
+
+  return db.runTransaction(async (transaction) => {
+    const {
+      userRef,
+      userData,
+      membershipRef,
+    } = await requireOwnCaregiverProfile(transaction, uid);
+
+    const timestamp = FieldValue.serverTimestamp();
+
+    transaction.update(userRef, {
+      ...updates,
+      updatedAt: timestamp,
+    });
+
+    // Keep the family member's name synchronized.
+    if (
+      userData.role === "family" &&
+      Object.hasOwn(updates, "fullName")
+    ) {
+      transaction.update(membershipRef, {
+        fullName: updates.fullName,
+        updatedAt: timestamp,
+      });
+    }
+
+    return {
+      success: true,
+      uid: uid,
+      fullName: updates.fullName || userData.fullName || "",
+    };
+  });
+});
+exports.getMyCaregiverPhoto = onCall(
+    {memory: "512MiB"},
+    async (request) => {
+      requireAccountEnvironment();
+
+      if (!request.auth) {
+        throw new HttpsError(
+            "unauthenticated",
+            "Authentication is required.",
+        );
+      }
+
+      const uid = request.auth.uid;
+      const db = getFirestore();
+
+      const photoPath = await db.runTransaction(async (transaction) => {
+        const {userData} =
+          await requireOwnCaregiverProfile(transaction, uid);
+
+        return userData.profilePhotoPath || null;
+      });
+
+      if (photoPath === null) {
+        return {
+          success: true,
+          profilePhotoPath: null,
+          photoBase64: null,
+        };
+      }
+
+      const file = getCaregiverPhotoFile(uid, photoPath);
+      const [metadata] = await file.getMetadata();
+
+      if (
+        metadata.contentType !== "image/jpeg" ||
+        !Number.isFinite(Number(metadata.size)) ||
+        Number(metadata.size) <= 0 ||
+        Number(metadata.size) > 5 * 1024 * 1024
+      ) {
+        throw new HttpsError(
+            "failed-precondition",
+            "Invalid stored photo.",
+        );
+      }
+
+      const [buffer] = await file.download();
+
+      await db.runTransaction(async (transaction) => {
+        const {userData} =
+          await requireOwnCaregiverProfile(transaction, uid);
+
+        if (userData.profilePhotoPath !== photoPath) {
+          throw new HttpsError(
+              "aborted",
+              "Profile photo has changed.",
+          );
+        }
+      });
+
+      return {
+        success: true,
+        profilePhotoPath: photoPath,
+        photoBase64: buffer.toString("base64"),
+      };
+    },
+);
+exports.replaceMyCaregiverPhoto = onCall(
+    {
+      memory: "1GiB",
+      timeoutSeconds: 180,
+      concurrency: 1,
+      maxInstances: 3,
+    },
+    async (request) => {
+      requireAccountEnvironment();
+
+      if (!request.auth) {
+        throw new HttpsError(
+            "unauthenticated",
+            "Authentication is required.",
+        );
+      }
+
+      const {
+        photoBase64,
+        expectedPhotoPath,
+      } = request.data || {};
+
+      if (
+        typeof photoBase64 !== "string" ||
+        !photoBase64 ||
+        (
+          expectedPhotoPath !== null &&
+          typeof expectedPhotoPath !== "string"
+        )
+      ) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Invalid photo data.",
+        );
+      }
+
+      const uid = request.auth.uid;
+      const db = getFirestore();
+
+      // Verify authorization before uploading.
+      const oldPhotoPath = await db.runTransaction(
+          async (transaction) => {
+            const {userData} =
+              await requireOwnCaregiverProfile(transaction, uid);
+
+            const currentPath = userData.profilePhotoPath || null;
+
+            if (currentPath !== expectedPhotoPath) {
+              throw new HttpsError(
+                  "aborted",
+                  "Profile photo has changed. Refresh and retry.",
+              );
+            }
+
+            if (currentPath !== null) {
+              getCaregiverPhotoFile(uid, currentPath);
+            }
+
+            return currentPath;
+          },
+      );
+
+      const uploaded = await uploadCaregiverPhoto(uid, photoBase64);
+
+      let writeAttempted = false;
+
+      try {
+        await db.runTransaction(async (transaction) => {
+          const {userRef, userData} =
+            await requireOwnCaregiverProfile(transaction, uid);
+
+          if ((userData.profilePhotoPath || null) !== oldPhotoPath) {
+            throw new HttpsError(
+                "aborted",
+                "Profile photo has changed. Refresh and retry.",
+            );
+          }
+
+          writeAttempted = true;
+
+          transaction.update(userRef, {
+            profilePhotoPath: uploaded.path,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        });
+      } catch (error) {
+        if (!writeAttempted) {
+          await uploaded.discard();
+        } else {
+          console.error("Caregiver photo update requires review.", {
+            uid: uid,
+            photoPath: uploaded.path,
+          });
+        }
+
+        throw error;
+      }
+
+      let cleanupComplete = true;
+
+      if (oldPhotoPath !== null) {
+        cleanupComplete = await removeCaregiverPhoto(
+            uid,
+            oldPhotoPath,
+        );
+      }
+
+      return {
+        success: true,
+        profilePhotoPath: uploaded.path,
+        cleanupComplete: cleanupComplete,
+      };
+    },
+);
+exports.removeMyCaregiverPhoto = onCall(async (request) => {
+  requireAccountEnvironment();
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {expectedPhotoPath} = request.data || {};
+
+  if (
+    expectedPhotoPath !== null &&
+    typeof expectedPhotoPath !== "string"
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid photo path.",
+    );
+  }
+
+  const uid = request.auth.uid;
+  const db = getFirestore();
+
+  const oldPhotoPath = await db.runTransaction(
+      async (transaction) => {
+        const {userRef, userData} =
+          await requireOwnCaregiverProfile(transaction, uid);
+
+        const currentPath = userData.profilePhotoPath || null;
+
+        if (currentPath !== expectedPhotoPath) {
+          throw new HttpsError(
+              "aborted",
+              "Profile photo has changed. Refresh and retry.",
+          );
+        }
+
+        if (currentPath === null) {
+          return null;
+        }
+
+        getCaregiverPhotoFile(uid, currentPath);
+
+        transaction.update(userRef, {
+          profilePhotoPath: null,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        return currentPath;
+      },
+  );
+
+  let cleanupComplete = true;
+
+  if (oldPhotoPath !== null) {
+    cleanupComplete = await removeCaregiverPhoto(
+        uid,
+        oldPhotoPath,
+    );
+  }
+
+  return {
+    success: true,
+    profilePhotoPath: null,
     cleanupComplete: cleanupComplete,
   };
 });

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'language_service.dart';
 import 'l10n/app_localizations.dart';
 import 'session_service.dart';
+import 'caregiver_info_screen.dart';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -357,9 +358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             () {
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const AccountSettingsScreen(),
-                ),
+                MaterialPageRoute(builder: (_) => const CaregiverInfoScreen()),
               );
             },
           ),

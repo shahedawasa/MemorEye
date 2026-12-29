@@ -133,26 +133,13 @@ function hasCompletedCaregiverProfile(patientId) {
     // =========================================
 
     match /users/{userId} {
+  // Users can read their own account only.
+  allow read: if isSelf(userId);
 
-      // Users can read their own account only.
-      allow read: if isSelf(userId);
-
-      // Account creation and deletion are not
-      // allowed directly from the client.
-      allow create, delete: if false;
-
-      // Users can update profile fields only.
-      // They cannot change role, patientId,
-      // isActive, or profileCompleted.
-      allow update: if isSelf(userId)
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            "fullName",
-            "phoneE164",
-            "updatedAt"
-          ]);
-    }
+  // All account modifications must use authorized
+  // Cloud Functions.
+  allow create, update, delete: if false;
+}
 
     // =========================================
     // 4. PATIENTS

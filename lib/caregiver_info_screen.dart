@@ -1,19 +1,12 @@
-import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import 'caregiver_session.dart' as session;
-
-class CaregiverSession {
-  static String name = '';
-  static DateTime? dateOfBirth;
-  static String relationship = '';
-  static String phone = '';
-  static String email = '';
-  static String address = '';
-  static String? photoPath;
-}
+import 'caregiver_profile_service.dart';
+import 'caregiver_session.dart';
 
 class CaregiverInfoScreen extends StatefulWidget {
   const CaregiverInfoScreen({super.key});
@@ -30,94 +23,169 @@ class _CaregiverInfoScreenState extends State<CaregiverInfoScreen> {
   static const border = Color(0xFFE7E1F0);
   static const muted = Color(0xFF80758F);
   static const red = Color(0xFFC85A65);
-  bool get isPrimaryCaregiver =>
-      session.CaregiverSession.caregiverRole == 'primary';
-
-  String? selectedRelationship;
-
-  final otherRelationshipController = TextEditingController();
+  static const green = Color(0xFF4A8A61);
 
   final _formKey = GlobalKey<FormState>();
 
-  final relationshipController = TextEditingController();
-  final phoneController = TextEditingController();
-  final emailController = TextEditingController();
-  final addressController = TextEditingController();
+  final _nameController = TextEditingController();
+  final _addressController = TextEditingController();
 
-  DateTime? selectedDate;
-  String? photoPath;
-  bool saved = false;
+  late final String? _uid;
+  late final Stream<User?> _authChanges;
+
+  String _email = '';
+  String _phone = '';
+  String _relationship = '';
+  String _role = '';
+  String _gender = 'unspecified';
+
+  bool _emailVerified = false;
+  bool _loading = true;
+  bool _busy = false;
+
+  String? _error;
+  String? _photoPath;
+  Uint8List? _photoBytes;
+  DateTime? _dateOfBirth;
+
+  bool get _sessionValid =>
+      _uid != null &&
+      FirebaseAuth.instance.currentUser?.uid == _uid &&
+      CaregiverSession.caregiverId == _uid;
 
   @override
   void initState() {
     super.initState();
-    const relationships = [
-      'Son',
-      'Daughter',
-      'Wife',
-      'Brother',
-      'Sister',
-      'Other',
-    ];
 
-    final savedRelationship = CaregiverSession.relationship;
+    _uid = CaregiverSession.caregiverId;
+    _authChanges = FirebaseAuth.instance.authStateChanges();
 
-    if (relationships.contains(savedRelationship)) {
-      selectedRelationship = savedRelationship;
-    } else if (savedRelationship.isNotEmpty) {
-      selectedRelationship = 'Other';
-      otherRelationshipController.text = savedRelationship;
-    }
-    selectedDate = CaregiverSession.dateOfBirth;
-    relationshipController.text = CaregiverSession.relationship;
-    phoneController.text = CaregiverSession.phone;
-    emailController.text = CaregiverSession.email;
-    addressController.text = CaregiverSession.address;
-    photoPath = CaregiverSession.photoPath;
+    _loadProfile();
   }
 
   @override
   void dispose() {
-    relationshipController.dispose();
-    phoneController.dispose();
-    emailController.dispose();
-    addressController.dispose();
-    otherRelationshipController.dispose();
+    _nameController.dispose();
+    _addressController.dispose();
     super.dispose();
   }
 
-  int? get age {
-    if (selectedDate == null) return null;
+  void _showMessage(String message, {bool error = false}) {
+    if (!mounted || !_sessionValid) return;
 
-    final today = DateTime.now();
-    int result = today.year - selectedDate!.year;
-
-    if (today.month < selectedDate!.month ||
-        (today.month == selectedDate!.month && today.day < selectedDate!.day)) {
-      result--;
-    }
-
-    return result;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: error ? red : green),
+    );
   }
 
-  String get formattedDate {
-    if (selectedDate == null) return 'YYYY-MM-DD';
+  String _errorMessage(Object error) {
+    if (error is FirebaseFunctionsException) {
+      return error.message ?? 'Unable to complete the request.';
+    }
 
-    final date = selectedDate!;
+    return 'Something went wrong. Please refresh and try again.';
+  }
+
+  Future<void> _loadProfile() async {
+    if (!_sessionValid) {
+      setState(() {
+        _loading = false;
+        _error = 'Access denied.';
+      });
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+      _photoBytes = null;
+    });
+
+    try {
+      final data = await CaregiverProfileService.getProfile(uid: _uid!);
+      final photo = await CaregiverProfileService.getPhoto(uid: _uid);
+
+      if (!mounted || !_sessionValid) return;
+
+      final rawDate = data['dateOfBirth'];
+      final parsedDate = rawDate is String ? DateTime.tryParse(rawDate) : null;
+
+      final rawGender = data['gender'];
+
+      setState(() {
+        _nameController.text = data['fullName']?.toString() ?? '';
+        _addressController.text = data['address']?.toString() ?? '';
+
+        _email = data['email']?.toString() ?? '';
+        _phone = data['phoneE164']?.toString() ?? '';
+        _relationship = data['relationshipToPatient']?.toString() ?? '';
+
+        _emailVerified = data['emailVerified'] == true;
+        _role = data['role'] == 'primary'
+            ? 'Primary Caregiver'
+            : 'Family Member';
+
+        _gender = rawGender == 'male' || rawGender == 'female'
+            ? rawGender as String
+            : 'unspecified';
+
+        _dateOfBirth =
+            parsedDate != null &&
+                !parsedDate.isBefore(DateTime(1920)) &&
+                !parsedDate.isAfter(DateTime.now())
+            ? parsedDate
+            : null;
+
+        _photoPath = photo.path;
+        _photoBytes = photo.bytes;
+      });
+
+      CaregiverSession.caregiverName = _nameController.text;
+    } catch (error) {
+      if (!mounted || !_sessionValid) return;
+
+      setState(() {
+        _error = _errorMessage(error);
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  String? get _formattedDate {
+    final date = _dateOfBirth;
+
+    if (date == null) return null;
+
     return '${date.year.toString().padLeft(4, '0')}-'
         '${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
   }
 
-  Future<void> pickDate() async {
-    final now = DateTime.now();
+  int? get _age {
+    final date = _dateOfBirth;
 
-    final date = await showDatePicker(
+    if (date == null) return null;
+
+    final now = DateTime.now();
+    int age = now.year - date.year;
+
+    if (now.month < date.month ||
+        (now.month == date.month && now.day < date.day)) {
+      age--;
+    }
+
+    return age;
+  }
+
+  Future<void> _pickDate() async {
+    final selected = await showDatePicker(
       context: context,
-      initialDate: selectedDate ?? DateTime(1985, 1, 1),
+      initialDate: _dateOfBirth ?? DateTime(2000, 1, 1),
       firstDate: DateTime(1920),
-      lastDate: now,
-      helpText: 'Select date of birth',
+      lastDate: DateTime.now(),
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -132,914 +200,522 @@ class _CaregiverInfoScreenState extends State<CaregiverInfoScreen> {
       },
     );
 
-    if (date != null) {
-      setState(() {
-        selectedDate = date;
-      });
-    }
+    if (!mounted || !_sessionValid || selected == null) return;
+
+    setState(() => _dateOfBirth = selected);
   }
 
-  Future<void> pickPhoto() async {
-    try {
-      final picker = ImagePicker();
-
-      final image = await picker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 80,
-        maxWidth: 1000,
-      );
-
-      if (image != null) {
-        setState(() {
-          photoPath = image.path;
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Unable to select photo. Please try again.'),
-        ),
-      );
-    }
-  }
-
-  void removePhoto() {
-    setState(() {
-      photoPath = null;
-    });
-  }
-
-  Future<void> openAddressPicker() async {
-    final result = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (context) => const AddressPickerDialog(),
-    );
-
-    if (result != null) {
-      setState(() {
-        addressController.text = result['address'] ?? '';
-      });
-    }
-  }
-
-  void saveInfo() {
-    if (selectedDate == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select your date of birth.'),
-          backgroundColor: red,
-        ),
-      );
-      return;
-    }
-
+  Future<void> _saveProfile() async {
+    if (_busy || !_sessionValid) return;
     if (!_formKey.currentState!.validate()) return;
 
-    CaregiverSession.dateOfBirth = selectedDate;
-    CaregiverSession.relationship = selectedRelationship == 'Other'
-        ? otherRelationshipController.text.trim()
-        : selectedRelationship!;
-    CaregiverSession.phone = phoneController.text.trim();
-    CaregiverSession.email = emailController.text.trim();
-    CaregiverSession.address = addressController.text.trim();
-    CaregiverSession.photoPath = photoPath;
+    setState(() => _busy = true);
 
-    setState(() {
-      saved = true;
-    });
+    try {
+      final result = await CaregiverProfileService.updateProfile(
+        uid: _uid!,
+        fields: {
+          'fullName': _nameController.text.trim(),
+          'dateOfBirth': _formattedDate,
+          'gender': _gender == 'unspecified' ? null : _gender,
+          'address': _addressController.text.trim(),
+        },
+      );
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Caregiver information saved successfully.'),
-        backgroundColor: Color(0xFF4A8A61),
-      ),
-    );
+      if (!mounted || !_sessionValid) return;
+
+      CaregiverSession.caregiverName = result['fullName'] as String;
+
+      _showMessage('Profile updated successfully.');
+    } catch (error) {
+      _showMessage(_errorMessage(error), error: true);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
   }
 
-  void cancelChanges() {
-    Navigator.pop(context);
+  Future<void> _changePhoto() async {
+    if (_busy || !_sessionValid) return;
+
+    setState(() => _busy = true);
+
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 85,
+      );
+
+      if (!mounted || !_sessionValid || image == null) return;
+
+      if (await image.length() > 5 * 1024 * 1024) {
+        _showMessage('Photo must not exceed 5 MB.', error: true);
+        return;
+      }
+
+      final bytes = await image.readAsBytes();
+
+      if (!mounted || !_sessionValid) return;
+
+      if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        _showMessage('Invalid photo size.', error: true);
+        return;
+      }
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Save profile photo?'),
+          content: Image.memory(
+            bytes,
+            height: 180,
+            width: 180,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) =>
+                const Text('Unable to preview this image.'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || !_sessionValid || confirmed != true) {
+        return;
+      }
+
+      final result = await CaregiverProfileService.replacePhoto(
+        uid: _uid!,
+        photoBytes: bytes,
+        expectedPhotoPath: _photoPath,
+      );
+
+      if (!mounted || !_sessionValid) return;
+
+      setState(() {
+        _photoPath = result['profilePhotoPath'] as String;
+        _photoBytes = bytes;
+      });
+
+      _showMessage(
+        result['cleanupComplete'] == true
+            ? 'Profile photo updated.'
+            : 'Photo updated. Old photo cleanup is pending.',
+      );
+    } catch (error) {
+      _showMessage(_errorMessage(error), error: true);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Future<void> _removePhoto() async {
+    if (_busy || !_sessionValid || _photoPath == null) return;
+
+    setState(() => _busy = true);
+
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Remove profile photo?'),
+          content: const Text('Your profile will use the default avatar.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Remove', style: TextStyle(color: red)),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || !_sessionValid || confirmed != true) {
+        return;
+      }
+
+      final result = await CaregiverProfileService.removePhoto(
+        uid: _uid!,
+        expectedPhotoPath: _photoPath,
+      );
+
+      if (!mounted || !_sessionValid) return;
+
+      setState(() {
+        _photoPath = null;
+        _photoBytes = null;
+      });
+
+      _showMessage(
+        result['cleanupComplete'] == true
+            ? 'Profile photo removed.'
+            : 'Photo hidden. Storage cleanup is pending.',
+      );
+    } catch (error) {
+      _showMessage(_errorMessage(error), error: true);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!isPrimaryCaregiver) {
-      return Scaffold(
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
         backgroundColor: background,
-        body: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(25),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.lock_outline, color: purple, size: 55),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Access restricted',
-                    style: TextStyle(
-                      color: darkPurple,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Only the Primary Caregiver can access caregiver information.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: muted, fontSize: 14),
-                  ),
-                  const SizedBox(height: 20),
-                  ElevatedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: purple,
-                      foregroundColor: Colors.white,
-                    ),
-                    child: const Text('Go back'),
-                  ),
-                ],
-              ),
-            ),
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          foregroundColor: darkPurple,
+          elevation: 0,
+          title: const Text(
+            'My Profile',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
         ),
-      );
-    }
+        body: StreamBuilder<User?>(
+          stream: _authChanges,
+          initialData: FirebaseAuth.instance.currentUser,
+          builder: (context, snapshot) {
+            if (!_sessionValid || snapshot.data?.uid != _uid) {
+              return const Center(child: Text('Access denied.'));
+            }
 
-    return Scaffold(
-      backgroundColor: background,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: darkPurple,
-        elevation: 0,
-        title: const Text(
-          'Caregiver Info',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-        ),
-      ),
-      body: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Caregiver photo
-              _sectionTitle('Caregiver Photo', optional: true),
-              const SizedBox(height: 12),
-              _photoSection(),
+            if (_loading) {
+              return const Center(
+                child: CircularProgressIndicator(color: purple),
+              );
+            }
 
-              const SizedBox(height: 25),
-
-              // Date of birth
-              _sectionTitle('Date of Birth'),
-              const SizedBox(height: 9),
-              InkWell(
-                onTap: pickDate,
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  height: 54,
-                  padding: const EdgeInsets.symmetric(horizontal: 15),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: border),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
+            if (_error != null) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.calendar_month_outlined,
-                        color: purple,
-                        size: 21,
+                      Text(_error!, textAlign: TextAlign.center),
+                      const SizedBox(height: 16),
+                      ElevatedButton(
+                        onPressed: _loadProfile,
+                        child: const Text('Try again'),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          formattedDate,
-                          style: TextStyle(
-                            color: selectedDate == null ? muted : darkPurple,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ),
-                      const Icon(Icons.keyboard_arrow_down, color: muted),
                     ],
                   ),
                 ),
-              ),
+              );
+            }
 
-              const SizedBox(height: 16),
-
-              // Age
-              _sectionTitle('Age'),
-              const SizedBox(height: 9),
-              Container(
-                width: double.infinity,
-                height: 54,
-                padding: const EdgeInsets.symmetric(horizontal: 15),
-                decoration: BoxDecoration(
-                  color: lavender,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  children: [
-                    const Icon(Icons.cake_outlined, color: purple, size: 21),
-                    const SizedBox(width: 12),
-                    Text(
-                      age == null ? 'Automatically calculated' : '$age years',
-                      style: const TextStyle(
-                        color: darkPurple,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 22),
-
-              // Relationship
-              _sectionTitle('Relationship to Patient'),
-              const SizedBox(height: 9),
-
-              DropdownButtonFormField<String>(
-                initialValue: selectedRelationship,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  hintText: 'Select relationship',
-                  hintStyle: const TextStyle(color: muted, fontSize: 12),
-                  prefixIcon: const Icon(
-                    Icons.people_outline,
-                    color: purple,
-                    size: 20,
-                  ),
-                  filled: true,
-                  fillColor: Colors.white,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 15,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: border),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: purple, width: 1.5),
-                  ),
-                ),
-                items: const [
-                  DropdownMenuItem(value: 'Son', child: Text('Son')),
-                  DropdownMenuItem(value: 'Daughter', child: Text('Daughter')),
-                  DropdownMenuItem(value: 'Wife', child: Text('Wife')),
-                  DropdownMenuItem(value: 'Brother', child: Text('Brother')),
-                  DropdownMenuItem(value: 'Sister', child: Text('Sister')),
-                  DropdownMenuItem(value: 'Other', child: Text('Other')),
-                ],
-                onChanged: (value) {
-                  setState(() {
-                    selectedRelationship = value;
-
-                    if (value != 'Other') {
-                      otherRelationshipController.clear();
-                    }
-                  });
-                },
-                validator: (value) {
-                  if (value == null || value.isEmpty) {
-                    return 'Please select a relationship.';
-                  }
-                  return null;
-                },
-              ),
-
-              if (selectedRelationship == 'Other') ...[
-                const SizedBox(height: 12),
-                _textField(
-                  controller: otherRelationshipController,
-                  hint: 'Please specify your relationship',
-                  icon: Icons.edit_outlined,
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Please specify your relationship.';
-                    }
-                    return null;
-                  },
-                ),
-              ],
-
-              const SizedBox(height: 18),
-
-              // Phone
-              _sectionTitle('Phone Number'),
-              const SizedBox(height: 9),
-              _textField(
-                controller: phoneController,
-                hint: 'Enter your phone number',
-                icon: Icons.phone_outlined,
-                keyboardType: TextInputType.phone,
-                validator: (value) {
-                  final digits = (value ?? '').replaceAll(
-                    RegExp(r'[^0-9]'),
-                    '',
-                  );
-
-                  if (digits.isEmpty) {
-                    return 'Please enter your phone number.';
-                  }
-
-                  if (digits.length < 7 || digits.length > 15) {
-                    return 'Enter a valid phone number (7–15 digits).';
-                  }
-
-                  return null;
-                },
-              ),
-
-              const SizedBox(height: 18),
-
-              // Email
-              _sectionTitle('Email Address'),
-              const SizedBox(height: 9),
-              _textField(
-                controller: emailController,
-                hint: 'Enter your email address',
-                icon: Icons.email_outlined,
-                keyboardType: TextInputType.emailAddress,
-                validator: (value) {
-                  final email = (value ?? '').trim();
-
-                  if (email.isEmpty) {
-                    return 'Please enter your email address.';
-                  }
-
-                  if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
-                    return 'Please enter a valid email address.';
-                  }
-
-                  return null;
-                },
-              ),
-
-              const SizedBox(height: 18),
-
-              // Home address
-              _sectionTitle('Home Address'),
-              const SizedBox(height: 9),
-              InkWell(
-                onTap: openAddressPicker,
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(minHeight: 58),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: border),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.location_on_outlined,
-                        color: purple,
-                        size: 22,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          addressController.text.isEmpty
-                              ? 'Choose your home address'
-                              : addressController.text,
-                          style: TextStyle(
-                            color: addressController.text.isEmpty
-                                ? muted
-                                : darkPurple,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      const Icon(Icons.map_outlined, color: purple, size: 20),
-                    ],
-                  ),
-                ),
-              ),
-
-              if (addressController.text.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6, left: 3),
-                  child: Text(
-                    'Please select your home address.',
-                    style: TextStyle(color: muted, fontSize: 11),
-                  ),
-                ),
-
-              const SizedBox(height: 28),
-
-              // Save
-              SizedBox(
-                width: double.infinity,
-                height: 53,
-                child: ElevatedButton(
-                  onPressed: () {
-                    if (addressController.text.trim().isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Please select your home address.'),
-                          backgroundColor: red,
-                        ),
-                      );
-                      return;
-                    }
-                    saveInfo();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: purple,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                  child: const Text(
-                    'Save Caregiver Info',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 11),
-
-              // Cancel
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: OutlinedButton(
-                  onPressed: cancelChanges,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: purple,
-                    side: const BorderSide(color: border, width: 1.3),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                  child: const Text(
-                    'Cancel',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-            ],
-          ),
+            return _buildForm();
+          },
         ),
       ),
     );
   }
 
-  Widget _sectionTitle(String title, {bool optional = false}) {
-    return Row(
-      children: [
-        Text(
-          title,
-          style: const TextStyle(
-            color: darkPurple,
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
+  Widget _buildForm() {
+    return Form(
+      key: _formKey,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
+        children: [
+          _photoSection(),
+          const SizedBox(height: 24),
+
+          _sectionTitle('Personal Information'),
+          const SizedBox(height: 12),
+
+          TextFormField(
+            controller: _nameController,
+            enabled: !_busy,
+            maxLength: 150,
+            decoration: _decoration('Full name', Icons.person_outline),
+            validator: (value) {
+              if ((value ?? '').trim().isEmpty) {
+                return 'Please enter your full name.';
+              }
+
+              return null;
+            },
           ),
-        ),
-        if (optional) ...[
-          const SizedBox(width: 6),
-          const Text(
-            '(Optional)',
-            style: TextStyle(color: muted, fontSize: 11),
+
+          const SizedBox(height: 14),
+
+          InkWell(
+            onTap: _busy ? null : _pickDate,
+            borderRadius: BorderRadius.circular(14),
+            child: InputDecorator(
+              decoration: _decoration(
+                'Date of birth (Optional)',
+                Icons.calendar_today_outlined,
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: Text(_formattedDate ?? 'Select date')),
+                  if (_dateOfBirth != null)
+                    IconButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                              _dateOfBirth = null;
+                            }),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  const Icon(Icons.keyboard_arrow_down, color: muted),
+                ],
+              ),
+            ),
+          ),
+
+          if (_age != null) ...[
+            const SizedBox(height: 8),
+            Text('Age: $_age years', style: const TextStyle(color: muted)),
+          ],
+
+          const SizedBox(height: 16),
+
+          DropdownButtonFormField<String>(
+            initialValue: _gender,
+            decoration: _decoration('Gender (Optional)', Icons.person_outline),
+            items: const [
+              DropdownMenuItem(
+                value: 'unspecified',
+                child: Text('Not specified'),
+              ),
+              DropdownMenuItem(value: 'male', child: Text('Male')),
+              DropdownMenuItem(value: 'female', child: Text('Female')),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    setState(() {
+                      _gender = value ?? 'unspecified';
+                    });
+                  },
+          ),
+
+          const SizedBox(height: 16),
+
+          TextFormField(
+            controller: _addressController,
+            enabled: !_busy,
+            maxLength: 500,
+            maxLines: 2,
+            decoration: _decoration(
+              'Address (Optional)',
+              Icons.location_on_outlined,
+            ),
+          ),
+
+          const SizedBox(height: 24),
+          _sectionTitle('Account Information'),
+          const SizedBox(height: 12),
+
+          _readOnlyField('Email address', _email, Icons.email_outlined),
+
+          const SizedBox(height: 8),
+
+          Row(
+            children: [
+              Icon(
+                _emailVerified ? Icons.verified_outlined : Icons.info_outline,
+                color: _emailVerified ? green : muted,
+                size: 18,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                _emailVerified ? 'Email verified' : 'Email not verified',
+                style: TextStyle(
+                  color: _emailVerified ? green : muted,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          _readOnlyField('Phone number', _phone, Icons.phone_outlined),
+
+          const SizedBox(height: 16),
+
+          _readOnlyField(
+            'Relationship to patient',
+            _relationship,
+            Icons.people_outline,
+          ),
+
+          const SizedBox(height: 16),
+
+          _readOnlyField('Account role', _role, Icons.shield_outlined),
+
+          const SizedBox(height: 28),
+
+          SizedBox(
+            height: 53,
+            child: ElevatedButton(
+              onPressed: _busy ? null : _saveProfile,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: purple,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+              child: _busy
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Save changes'),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          OutlinedButton(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            child: const Text('Close'),
           ),
         ],
-      ],
+      ),
     );
   }
 
   Widget _photoSection() {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(15),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: Colors.white,
         border: Border.all(color: border),
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Row(
+      child: Column(
         children: [
-          Container(
-            width: 66,
-            height: 66,
-            decoration: const BoxDecoration(
-              color: lavender,
-              shape: BoxShape.circle,
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: photoPath == null
-                ? const Icon(Icons.person_outline, color: purple, size: 35)
-                : Image.file(File(photoPath!), fit: BoxFit.cover),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  photoPath == null ? 'Add your photo' : 'Photo selected',
-                  style: const TextStyle(
-                    color: darkPurple,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text(
-                  'Choose a photo from your device',
-                  style: TextStyle(color: muted, fontSize: 10),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    GestureDetector(
-                      onTap: pickPhoto,
-                      child: const Text(
-                        'Choose photo',
-                        style: TextStyle(
+          CircleAvatar(
+            radius: 45,
+            backgroundColor: lavender,
+            child: ClipOval(
+              child: _photoBytes == null
+                  ? const Icon(Icons.person_outline, color: purple, size: 45)
+                  : Image.memory(
+                      _photoBytes!,
+                      width: 90,
+                      height: 90,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: false,
+                      errorBuilder: (_, _, _) {
+                        return const Icon(
+                          Icons.person_outline,
                           color: purple,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+                          size: 45,
+                        );
+                      },
                     ),
-                    if (photoPath != null) ...[
-                      const SizedBox(width: 14),
-                      GestureDetector(
-                        onTap: removePhoto,
-                        child: const Text(
-                          'Remove',
-                          style: TextStyle(
-                            color: red,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
             ),
+          ),
+
+          const SizedBox(height: 12),
+
+          Text(
+            CaregiverSession.caregiverName ?? 'Caregiver',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: darkPurple,
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+
+          const SizedBox(height: 6),
+
+          Text(_role, style: const TextStyle(color: purple, fontSize: 12)),
+
+          const SizedBox(height: 10),
+
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 10,
+            children: [
+              TextButton.icon(
+                onPressed: _busy ? null : _changePhoto,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: Text(_photoPath == null ? 'Add photo' : 'Change photo'),
+              ),
+              if (_photoPath != null)
+                TextButton(
+                  onPressed: _busy ? null : _removePhoto,
+                  child: const Text('Remove', style: TextStyle(color: red)),
+                ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _textField({
-    required TextEditingController controller,
-    required String hint,
-    required IconData icon,
-    TextInputType keyboardType = TextInputType.text,
-    String? Function(String?)? validator,
-  }) {
-    return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      validator: validator,
-      style: const TextStyle(color: darkPurple, fontSize: 13),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: const TextStyle(color: muted, fontSize: 12),
-        prefixIcon: Icon(icon, color: purple, size: 20),
-        filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 15,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: purple, width: 1.5),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: red),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: red),
-        ),
+  Widget _sectionTitle(String title) {
+    return Text(
+      title,
+      style: const TextStyle(
+        color: darkPurple,
+        fontSize: 15,
+        fontWeight: FontWeight.bold,
       ),
     );
   }
-}
 
-// Sample address picker for the prototype.
-class AddressPickerDialog extends StatefulWidget {
-  const AddressPickerDialog({super.key});
-
-  @override
-  State<AddressPickerDialog> createState() => _AddressPickerDialogState();
-}
-
-class _AddressPickerDialogState extends State<AddressPickerDialog> {
-  static const purple = Color(0xFF6546A6);
-  static const darkPurple = Color(0xFF28223A);
-  static const lavender = Color(0xFFF0EBFA);
-
-  final locations = [
-    'Abdoun, Amman',
-    'Jabal Amman, Amman',
-    'Shmeisani, Amman',
-    'Sweifieh, Amman',
-    'Khalda, Amman',
-    'Downtown, Amman',
-  ];
-
-  String? selectedLocation;
-  late final TextEditingController labelController;
-
-  @override
-  void initState() {
-    super.initState();
-    labelController = TextEditingController();
+  Widget _readOnlyField(String label, String value, IconData icon) {
+    return InputDecorator(
+      decoration: _decoration(label, icon).copyWith(
+        fillColor: lavender,
+        suffixIcon: const Icon(Icons.lock_outline, color: muted, size: 17),
+      ),
+      child: Text(
+        value.isEmpty ? 'Not available' : value,
+        style: const TextStyle(color: darkPurple),
+      ),
+    );
   }
 
-  @override
-  void dispose() {
-    labelController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.white,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Choose Home Address',
-                style: TextStyle(
-                  color: darkPurple,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Select a sample location on the map of Amman.',
-                style: TextStyle(color: Color(0xFF80758F), fontSize: 12),
-              ),
-              const SizedBox(height: 16),
-
-              // Illustrative sample map
-              Container(
-                height: 190,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEDE8F5),
-                  borderRadius: BorderRadius.circular(17),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  children: [
-                    Positioned(
-                      top: 35,
-                      left: -20,
-                      child: Transform.rotate(
-                        angle: -0.25,
-                        child: Container(
-                          width: 330,
-                          height: 13,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 115,
-                      left: -15,
-                      child: Transform.rotate(
-                        angle: 0.2,
-                        child: Container(
-                          width: 340,
-                          height: 12,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 10,
-                      right: 70,
-                      child: Container(
-                        width: 12,
-                        height: 200,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const Positioned(
-                      top: 12,
-                      left: 12,
-                      child: Text(
-                        'AMMAN',
-                        style: TextStyle(
-                          color: Color(0xFF887BA0),
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-                    ),
-                    ...List.generate(locations.length, (index) {
-                      final positions = [
-                        const [0.66, 0.32],
-                        const [0.36, 0.38],
-                        const [0.49, 0.20],
-                        const [0.30, 0.67],
-                        const [0.76, 0.57],
-                        const [0.50, 0.78],
-                      ];
-
-                      final x = positions[index][0];
-                      final y = positions[index][1];
-
-                      return Align(
-                        alignment: Alignment(x * 2 - 1, y * 2 - 1),
-                        child: GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              selectedLocation = locations[index];
-                              labelController.text = locations[index];
-                            });
-                          },
-                          child: Icon(
-                            Icons.location_on,
-                            size: selectedLocation == locations[index]
-                                ? 35
-                                : 28,
-                            color: selectedLocation == locations[index]
-                                ? purple
-                                : const Color(0xFF9C8BB8),
-                          ),
-                        ),
-                      );
-                    }),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 15),
-              const Text(
-                'Available locations',
-                style: TextStyle(
-                  color: darkPurple,
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-
-              ...locations.map((location) {
-                final selected = selectedLocation == location;
-
-                return InkWell(
-                  onTap: () {
-                    setState(() {
-                      selectedLocation = location;
-                      labelController.text = location;
-                    });
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 10,
-                    ),
-                    margin: const EdgeInsets.only(bottom: 6),
-                    decoration: BoxDecoration(
-                      color: selected ? lavender : Colors.white,
-                      border: Border.all(
-                        color: selected ? purple : const Color(0xFFE7E1F0),
-                      ),
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.location_on_outlined,
-                          color: selected ? purple : const Color(0xFF80758F),
-                          size: 18,
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            location,
-                            style: const TextStyle(
-                              color: darkPurple,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        if (selected)
-                          const Icon(
-                            Icons.check_circle,
-                            color: purple,
-                            size: 18,
-                          ),
-                      ],
-                    ),
-                  ),
-                );
-              }),
-
-              const SizedBox(height: 8),
-              const Text(
-                'Address label',
-                style: TextStyle(
-                  color: darkPurple,
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 7),
-              TextField(
-                controller: labelController,
-                decoration: InputDecoration(
-                  hintText: 'Edit address label',
-                  isDense: true,
-                  filled: true,
-                  fillColor: const Color(0xFFF8F6FC),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-                style: const TextStyle(color: darkPurple, fontSize: 12),
-              ),
-
-              const SizedBox(height: 17),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: purple,
-                        side: const BorderSide(color: Color(0xFFE7E1F0)),
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed:
-                          selectedLocation == null ||
-                              labelController.text.trim().isEmpty
-                          ? null
-                          : () {
-                              Navigator.pop(context, {
-                                'address': labelController.text.trim(),
-                              });
-                            },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: purple,
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor: const Color(0xFFE7E1F0),
-                      ),
-                      child: const Text('Use address'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+  InputDecoration _decoration(String label, IconData icon) {
+    return InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon, color: purple),
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: purple),
       ),
     );
   }
