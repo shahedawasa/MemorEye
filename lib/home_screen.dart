@@ -52,7 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return session.CaregiverSession.canViewLocation;
 
       case 3:
-        return session.CaregiverSession.isPrimaryCaregiver;
+        return session.CaregiverSession.canSendVoiceNotes;
 
       case 4:
         return true;
@@ -109,6 +109,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final isPrimary = session.CaregiverSession.caregiverRole == 'primary';
     final hasQuickAccess =
         isPrimary ||
+        session.CaregiverSession.isFamilyMember ||
+        session.CaregiverSession.canSendVoiceNotes ||
         session.CaregiverSession.canViewLocation ||
         session.CaregiverSession.canViewAlerts ||
         session.CaregiverSession.canViewPatientInfo;
@@ -225,7 +227,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                       const SizedBox(height: 15),
 
-                      if (isPrimary) ...[
+                      if (session.CaregiverSession.canSendVoiceNotes) ...[
                         _voiceNotesButton(),
                         const SizedBox(height: 14),
                       ],
@@ -463,12 +465,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // Caregiver voice notes
   Widget _voiceNotesButton() {
     return InkWell(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => const VoiceNotesScreen()),
-        );
-      },
+      onTap: () => _selectTab(3),
       borderRadius: BorderRadius.circular(19),
       child: Container(
         width: double.infinity,

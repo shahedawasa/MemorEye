@@ -304,15 +304,14 @@ allow update: if isPrimaryCaregiver(patientId)
 
       match /voiceNotes/{noteId} {
 
-        allow read: if isPrimaryCaregiver(patientId)
-          || hasFamilyPermission(patientId, "voiceNotes");
+  allow read: if resource.data.isActive == true
+    && (
+      isPrimaryCaregiver(patientId)
+      || hasFamilyPermission(patientId, "voiceNotes")
+    );
 
-        allow create: if isPrimaryCaregiver(patientId)
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.patientId == patientId;
-
-        allow update, delete: if isPrimaryCaregiver(patientId);
-      }
+  allow create, update, delete: if false;
+}
     }
 
     // =========================================

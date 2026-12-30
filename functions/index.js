@@ -3,6 +3,11 @@ const {onRequest, onCall, HttpsError} =
   require("firebase-functions/v2/https");
 const {initializeApp, getApp} = require("firebase-admin/app");
 const {
+  validateVoiceNoteAudio,
+  getVoiceNoteBucket,
+  MAX_AUDIO_BYTES,
+} = require("./voiceNoteAudio");
+const {
   getCaregiverPhotoFile,
   uploadCaregiverPhoto,
   removeCaregiverPhoto,
@@ -2914,6 +2919,542 @@ exports.removeMyCaregiverPhoto = onCall(async (request) => {
   return {
     success: true,
     profilePhotoPath: null,
+    cleanupComplete: cleanupComplete,
+  };
+});
+/**
+ * Verifies access to a patient's voice notes.
+ * @param {Object} transaction Firestore transaction.
+ * @param {string} uid Authenticated account ID.
+ * @param {string} patientId Patient ID.
+ * @return {Promise<Object>} Authorized account information.
+ */
+async function requireVoiceNotesAccess(transaction, uid, patientId) {
+  const account =
+    await requireOwnCaregiverProfile(transaction, uid);
+
+  if (account.userData.patientId !== patientId) {
+    throw new HttpsError(
+        "permission-denied",
+        "Patient access denied.",
+    );
+  }
+
+  if (account.userData.role === "family") {
+    const permissions = account.membershipData.permissions;
+
+    if (!permissions || permissions.voiceNotes !== true) {
+      throw new HttpsError(
+          "permission-denied",
+          "Voice notes permission is required.",
+      );
+    }
+  }
+
+  return account;
+}
+exports.createVoiceNote = onCall(
+    {
+      memory: "1GiB",
+      timeoutSeconds: 180,
+      concurrency: 1,
+      maxInstances: 3,
+    },
+    async (request) => {
+      requireAccountEnvironment();
+
+      if (!request.auth) {
+        throw new HttpsError(
+            "unauthenticated",
+            "Authentication is required.",
+        );
+      }
+
+      const uid = request.auth.uid;
+      const data = request.data || {};
+
+      const {patientId, type, expectedUid} = data;
+
+      if (expectedUid !== uid) {
+        throw new HttpsError(
+            "permission-denied",
+            "Account mismatch.",
+        );
+      }
+
+      if (
+        typeof patientId !== "string" ||
+        !patientId.trim() ||
+        patientId.includes("/") ||
+        !["text", "recording"].includes(type)
+      ) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Invalid voice note information.",
+        );
+      }
+
+      const db = getFirestore();
+
+      // Check authorization before processing audio.
+      await db.runTransaction(async (transaction) => {
+        await requireVoiceNotesAccess(
+            transaction,
+            uid,
+            patientId,
+        );
+      });
+
+      let text = null;
+      let language = null;
+      let durationMs = null;
+      let sampleRate = null;
+      let audioPath = null;
+      let audioSizeBytes = null;
+      let uploadedFile = null;
+
+      const noteRef = db.collection("patients")
+          .doc(patientId)
+          .collection("voiceNotes")
+          .doc();
+
+      if (type === "text") {
+        if (
+          typeof data.text !== "string" ||
+          !data.text.trim() ||
+          data.text.trim().length > 1000 ||
+          !["ar", "en"].includes(data.language)
+        ) {
+          throw new HttpsError(
+              "invalid-argument",
+              "Invalid text message.",
+          );
+        }
+
+        text = data.text.trim();
+        language = data.language;
+      } else {
+        const audio = validateVoiceNoteAudio(data.audioBase64);
+
+        durationMs = audio.durationMs;
+        sampleRate = audio.sampleRate;
+        audioSizeBytes = audio.buffer.length;
+
+        audioPath =
+          `patients/${patientId}/voiceNotes/${noteRef.id}/audio.wav`;
+
+        uploadedFile = getVoiceNoteBucket().file(audioPath);
+
+        try {
+          await uploadedFile.save(audio.buffer, {
+            resumable: false,
+            metadata: {
+              contentType: "audio/wav",
+              cacheControl: "private, no-store",
+            },
+          });
+
+          const [metadata] = await uploadedFile.getMetadata();
+
+          if (
+            metadata.contentType !== "audio/wav" ||
+            Number(metadata.size) !== audio.buffer.length
+          ) {
+            throw new Error("Audio upload verification failed.");
+          }
+        } catch (_) {
+          try {
+            await uploadedFile.delete({ignoreNotFound: true});
+          } catch (error) {
+            console.error("Failed audio upload cleanup.", {
+              audioPath: audioPath,
+              code: error.code,
+            });
+          }
+
+          throw new HttpsError(
+              "internal",
+              "Unable to upload voice recording.",
+          );
+        }
+      }
+
+      let writeAttempted = false;
+
+      try {
+        await db.runTransaction(async (transaction) => {
+          const account = await requireVoiceNotesAccess(
+              transaction,
+              uid,
+              patientId,
+          );
+
+          writeAttempted = true;
+
+          transaction.create(noteRef, {
+            patientId: patientId,
+            type: type,
+            text: text,
+            language: language,
+            durationMs: durationMs,
+            sampleRate: sampleRate,
+            audioPath: audioPath,
+            audioSizeBytes: audioSizeBytes,
+            createdBy: uid,
+            createdByName: account.userData.fullName || "User",
+            createdAt: FieldValue.serverTimestamp(),
+            isActive: true,
+            status: "saved",
+          });
+        });
+      } catch (error) {
+        if (uploadedFile && !writeAttempted) {
+          try {
+            await uploadedFile.delete({ignoreNotFound: true});
+          } catch (cleanupError) {
+            console.error("Voice note cleanup failed.", {
+              audioPath: audioPath,
+              code: cleanupError.code,
+            });
+          }
+        } else if (uploadedFile) {
+          console.error("Voice note upload requires review.", {
+            audioPath: audioPath,
+            noteId: noteRef.id,
+          });
+        }
+
+        throw error;
+      }
+
+      return {
+        success: true,
+        noteId: noteRef.id,
+        type: type,
+        status: "saved",
+      };
+    },
+);
+exports.getVoiceNoteAudio = onCall(
+    {
+      memory: "512MiB",
+      timeoutSeconds: 120,
+    },
+    async (request) => {
+      requireAccountEnvironment();
+
+      if (!request.auth) {
+        throw new HttpsError(
+            "unauthenticated",
+            "Authentication is required.",
+        );
+      }
+
+      const uid = request.auth.uid;
+
+      const {patientId, noteId, expectedUid} =
+        request.data || {};
+
+      if (expectedUid !== uid) {
+        throw new HttpsError(
+            "permission-denied",
+            "Account mismatch.",
+        );
+      }
+
+      if (
+        typeof patientId !== "string" ||
+        !patientId.trim() ||
+        patientId.includes("/") ||
+        typeof noteId !== "string" ||
+        !/^[A-Za-z0-9]{20}$/.test(noteId)
+      ) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Invalid voice note information.",
+        );
+      }
+
+      const db = getFirestore();
+
+      const noteRef = db.collection("patients")
+          .doc(patientId)
+          .collection("voiceNotes")
+          .doc(noteId);
+
+      const expectedPath =
+        `patients/${patientId}/voiceNotes/${noteId}/audio.wav`;
+
+      const note = await db.runTransaction(async (transaction) => {
+        await requireVoiceNotesAccess(
+            transaction,
+            uid,
+            patientId,
+        );
+
+        const snapshot = await transaction.get(noteRef);
+
+        if (!snapshot.exists || snapshot.data().isActive !== true) {
+          throw new HttpsError(
+              "not-found",
+              "Voice note not found.",
+          );
+        }
+
+        const data = snapshot.data();
+
+        if (
+          data.patientId !== patientId ||
+          data.type !== "recording" ||
+          data.audioPath !== expectedPath
+        ) {
+          throw new HttpsError(
+              "failed-precondition",
+              "Invalid recording information.",
+          );
+        }
+
+        return data;
+      });
+
+      const file = getVoiceNoteBucket().file(expectedPath);
+      const [metadata] = await file.getMetadata();
+      const size = Number(metadata.size);
+
+      if (
+        metadata.contentType !== "audio/wav" ||
+        !Number.isFinite(size) ||
+        size <= 44 ||
+        size > MAX_AUDIO_BYTES ||
+        size !== note.audioSizeBytes
+      ) {
+        throw new HttpsError(
+            "failed-precondition",
+            "Invalid stored recording.",
+        );
+      }
+
+      const [buffer] = await file.download();
+
+      if (buffer.length !== size) {
+        throw new HttpsError(
+            "failed-precondition",
+            "Recording size mismatch.",
+        );
+      }
+
+      // Recheck authorization before returning audio.
+      await db.runTransaction(async (transaction) => {
+        await requireVoiceNotesAccess(
+            transaction,
+            uid,
+            patientId,
+        );
+
+        const latest = await transaction.get(noteRef);
+
+        if (
+          !latest.exists ||
+          latest.data().isActive !== true ||
+          latest.data().audioPath !== expectedPath
+        ) {
+          throw new HttpsError(
+              "not-found",
+              "Recording is no longer available.",
+          );
+        }
+      });
+
+      return {
+        success: true,
+        noteId: noteId,
+        audioBase64: buffer.toString("base64"),
+        contentType: "audio/wav",
+        durationMs: note.durationMs,
+      };
+    },
+);
+exports.removeVoiceNote = onCall(async (request) => {
+  requireAccountEnvironment();
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const uid = request.auth.uid;
+
+  const {patientId, noteId, expectedUid} =
+    request.data || {};
+
+  if (expectedUid !== uid) {
+    throw new HttpsError(
+        "permission-denied",
+        "Account mismatch.",
+    );
+  }
+
+  if (
+    typeof patientId !== "string" ||
+    !patientId.trim() ||
+    patientId.includes("/") ||
+    typeof noteId !== "string" ||
+    !/^[A-Za-z0-9]{20}$/.test(noteId)
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid voice note information.",
+    );
+  }
+
+  const db = getFirestore();
+
+  const noteRef = db.collection("patients")
+      .doc(patientId)
+      .collection("voiceNotes")
+      .doc(noteId);
+
+  const expectedPath =
+    `patients/${patientId}/voiceNotes/${noteId}/audio.wav`;
+
+  const cleanupPath = await db.runTransaction(
+      async (transaction) => {
+        const account = await requireVoiceNotesAccess(
+            transaction,
+            uid,
+            patientId,
+        );
+
+        const snapshot = await transaction.get(noteRef);
+
+        if (!snapshot.exists) {
+          throw new HttpsError(
+              "not-found",
+              "Voice note not found.",
+          );
+        }
+
+        const note = snapshot.data();
+
+        if (note.patientId !== patientId) {
+          throw new HttpsError(
+              "permission-denied",
+              "Patient access denied.",
+          );
+        }
+
+        if (
+          account.userData.role !== "caregiver" &&
+          note.createdBy !== uid
+        ) {
+          throw new HttpsError(
+              "permission-denied",
+              "You can only remove your own voice notes.",
+          );
+        }
+
+        // Support safe cleanup retries.
+        if (
+          note.isActive === false &&
+          note.status === "removed"
+        ) {
+          if (note.audioCleanupPending !== true) {
+            return null;
+          }
+
+          if (note.audioCleanupPath !== expectedPath) {
+            throw new HttpsError(
+                "failed-precondition",
+                "Invalid cleanup path.",
+            );
+          }
+
+          return expectedPath;
+        }
+
+        if (note.isActive !== true) {
+          throw new HttpsError(
+              "failed-precondition",
+              "Invalid voice note status.",
+          );
+        }
+
+        let pathToRemove = null;
+
+        if (note.type === "recording") {
+          if (note.audioPath !== expectedPath) {
+            throw new HttpsError(
+                "failed-precondition",
+                "Invalid recording path.",
+            );
+          }
+
+          pathToRemove = expectedPath;
+        } else if (
+          note.type !== "text" ||
+          note.audioPath !== null
+        ) {
+          throw new HttpsError(
+              "failed-precondition",
+              "Invalid voice note type.",
+          );
+        }
+
+        // Replace the document without retaining its content.
+        transaction.set(noteRef, {
+          patientId: patientId,
+          createdBy: note.createdBy,
+          isActive: false,
+          status: "removed",
+          audioCleanupPath: pathToRemove,
+          audioCleanupPending: pathToRemove !== null,
+          removedBy: uid,
+          removedAt: FieldValue.serverTimestamp(),
+        });
+
+        return pathToRemove;
+      },
+  );
+
+  let cleanupComplete = true;
+
+  if (cleanupPath !== null) {
+    try {
+      await getVoiceNoteBucket()
+          .file(cleanupPath)
+          .delete({ignoreNotFound: true});
+
+      await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(noteRef);
+        const note = snapshot.data();
+
+        if (
+          note &&
+          note.isActive === false &&
+          note.status === "removed" &&
+          note.audioCleanupPath === cleanupPath
+        ) {
+          transaction.update(noteRef, {
+            audioCleanupPath: null,
+            audioCleanupPending: false,
+          });
+        }
+      });
+    } catch (error) {
+      cleanupComplete = false;
+
+      console.error("Voice note cleanup failed.", {
+        noteId: noteId,
+        code: error.code,
+      });
+    }
+  }
+
+  return {
+    success: true,
+    noteId: noteId,
     cleanupComplete: cleanupComplete,
   };
 });
