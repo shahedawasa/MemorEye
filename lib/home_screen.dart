@@ -8,6 +8,11 @@ import 'settings_screen.dart';
 import 'people_screen.dart';
 import 'caregiver_info_screen.dart';
 import 'patient_photo_avatar.dart';
+import 'push_notification_service.dart';
+
+import 'package:firebase_auth/firebase_auth.dart';
+
+import 'notification_service.dart';
 
 import 'caregiver_session.dart' as session;
 
@@ -28,8 +33,52 @@ class _HomeScreenState extends State<HomeScreen> {
   static const subtitle = Color(0xFF80758F);
 
   static const red = Color(0xFFC85A65);
+  @override
+  void initState() {
+    super.initState();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+
+      PushNotificationService.start();
+    });
+  }
 
   int selectedIndex = 0;
+  late final String? _notificationsUid = session.CaregiverSession.caregiverId;
+
+  late final String? _notificationsPatientId =
+      session.CaregiverSession.patientId;
+
+  late final Stream<User?> _notificationAuthStream = FirebaseAuth.instance
+      .authStateChanges();
+
+  late final Stream<List<NotificationItem>?>? _homeNotificationsStream =
+      _createNotificationStream();
+
+  bool get _hasNotificationAccess {
+    final uid = _notificationsUid;
+    final patientId = _notificationsPatientId;
+
+    return uid != null &&
+        patientId != null &&
+        NotificationService.sessionValid(uid: uid, patientId: patientId);
+  }
+
+  Stream<List<NotificationItem>?>? _createNotificationStream() {
+    final uid = _notificationsUid;
+    final patientId = _notificationsPatientId;
+
+    if (uid == null || patientId == null || !_hasNotificationAccess) {
+      return null;
+    }
+
+    return NotificationService.watchNotifications(
+      uid: uid,
+      patientId: patientId,
+    );
+  }
+
   bool _canAccessTab(int index) {
     final hasSession =
         session.CaregiverSession.caregiverId != null &&
@@ -106,6 +155,38 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return StreamBuilder<List<NotificationItem>?>(
+      stream: _homeNotificationsStream,
+      builder: (context, notificationsSnapshot) {
+        return StreamBuilder<User?>(
+          stream: _notificationAuthStream,
+          initialData: FirebaseAuth.instance.currentUser,
+          builder: (context, authSnapshot) {
+            final canViewNotifications =
+                !authSnapshot.hasError &&
+                authSnapshot.data?.uid == _notificationsUid &&
+                _hasNotificationAccess;
+
+            final notifications =
+                canViewNotifications && !notificationsSnapshot.hasError
+                ? notificationsSnapshot.data
+                : null;
+
+            return _buildHome(context, notifications, canViewNotifications);
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildHome(
+    BuildContext context,
+    List<NotificationItem>? notifications,
+    bool canViewNotifications,
+  ) {
+    final unreadCount =
+        notifications?.where((item) => !item.isRead).length ?? 0;
+
     final isPrimary = session.CaregiverSession.caregiverRole == 'primary';
     final hasQuickAccess =
         isPrimary ||
@@ -181,9 +262,16 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ),
                         ),
-                        if (session.CaregiverSession.canViewAlerts) ...[
+                        if (canViewNotifications) ...[
                           const SizedBox(width: 8),
-                          _notificationButton(),
+                          Badge(
+                            isLabelVisible: unreadCount > 0,
+                            backgroundColor: red,
+                            label: Text(
+                              unreadCount > 99 ? '99+' : '$unreadCount',
+                            ),
+                            child: _notificationButton(),
+                          ),
                         ],
                       ],
                     ),
@@ -242,7 +330,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(height: 28),
                     ],
 
-                    if (session.CaregiverSession.canViewAlerts) ...[
+                    if (canViewNotifications) ...[
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -268,46 +356,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 25,
-                          horizontal: 15,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          border: Border.all(color: borderColor, width: 1.2),
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                        child: const Column(
-                          children: [
-                            CircleAvatar(
-                              radius: 27,
-                              backgroundColor: lavender,
-                              child: Icon(
-                                Icons.notifications_none,
-                                color: purple,
-                                size: 27,
-                              ),
-                            ),
-                            SizedBox(height: 12),
-                            Text(
-                              'Activity unavailable',
-                              style: TextStyle(
-                                color: darkPurple,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            SizedBox(height: 6),
-                            Text(
-                              'Live activity is not available yet.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: subtitle, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _recentActivity(notifications),
                     ],
 
                     const SizedBox(height: 15),
@@ -317,6 +366,130 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
 
       bottomNavigationBar: _bottomNavigation(activeIndex),
+    );
+  }
+
+  Widget _recentActivity(List<NotificationItem>? notifications) {
+    final items = notifications?.take(3).toList();
+
+    if (items == null || items.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(25),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: borderColor),
+          borderRadius: BorderRadius.circular(22),
+        ),
+        child: Column(
+          children: [
+            const CircleAvatar(
+              radius: 27,
+              backgroundColor: lavender,
+              child: Icon(Icons.notifications_none, color: purple, size: 27),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              items == null ? 'Activity unavailable' : 'No recent activity',
+              style: const TextStyle(
+                color: darkPurple,
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              items == null
+                  ? 'Waiting for verified server updates.'
+                  : 'New patient notifications will appear here.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: subtitle, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      children: items.map((item) {
+        final IconData icon = switch (item.type) {
+          'glasses_removed' => Icons.visibility_off_outlined,
+          'glasses_worn' => Icons.visibility_outlined,
+          'stranger_detected' => Icons.person_search_outlined,
+          'emergency_requested' => Icons.emergency_outlined,
+          _ => Icons.notifications_outlined,
+        };
+
+        final Color color =
+            item.severity == 'warning' || item.severity == 'critical'
+            ? red
+            : item.type == 'glasses_worn'
+            ? const Color(0xFF4A8A61)
+            : purple;
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 9),
+          child: InkWell(
+            onTap: openNotifications,
+            borderRadius: BorderRadius.circular(18),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: borderColor),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(icon, color: color, size: 23),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.title,
+                          style: const TextStyle(
+                            color: darkPurple,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          item.description,
+                          style: const TextStyle(color: subtitle, fontSize: 11),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          item.createdAt == null
+                              ? 'Time unavailable'
+                              : DateFormat('dd/MM/yyyy • HH:mm')
+                                    .format(item.createdAt!.toLocal()),
+                          style: const TextStyle(color: subtitle, fontSize: 10),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!item.isRead)
+                    const Icon(Icons.circle, color: purple, size: 8),
+                  const SizedBox(width: 7),
+                  const Icon(Icons.chevron_right, color: subtitle, size: 20),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
     );
   }
 

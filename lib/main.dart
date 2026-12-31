@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'login_screen.dart';
 import 'signup_screen.dart';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'l10n/app_localizations.dart';
@@ -33,24 +35,45 @@ Future<void> main() async {
   );
 
   if (useEmulators) {
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
     await Firebase.initializeApp(
-      options: const FirebaseOptions(
+      options: FirebaseOptions(
         apiKey: 'demo-api-key',
-        appId: '1:123456789:web:memoreye',
+        appId: isAndroid
+            ? '1:123456789:android:0000000000000000'
+            : '1:123456789:web:memoreye',
         messagingSenderId: '123456789',
         projectId: 'demo-memoreye',
         storageBucket: 'demo-memoreye.appspot.com',
       ),
     );
 
-    await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
+    if (Firebase.app().options.projectId != 'demo-memoreye') {
+      throw StateError('Unexpected emulator Firebase project.');
+    }
 
-    FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8080);
+    await FirebaseAuth.instance.useAuthEmulator(
+      '127.0.0.1',
+      9099,
+      automaticHostMapping: false,
+    );
 
-    await FirebaseStorage.instance.useStorageEmulator('127.0.0.1', 9199);
+    FirebaseFirestore.instance.useFirestoreEmulator(
+      '127.0.0.1',
+      8080,
+      automaticHostMapping: false,
+    );
+
+    await FirebaseStorage.instance.useStorageEmulator(
+      '127.0.0.1',
+      9199,
+      automaticHostMapping: false,
+    );
 
     FirebaseFunctions.instanceFor(region: 'us-central1')
-        .useFunctionsEmulator('127.0.0.1', 5001);
+        .useFunctionsEmulator('127.0.0.1', 5001, automaticHostMapping: false);
   } else {
     final options = DefaultFirebaseOptions.currentPlatform;
 

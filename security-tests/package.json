@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-concurrency=1 connection.test.cjs fixtures.test.cjs firestore.rules.test.cjs caregiver-profile.rules.test.cjs voice-notes.rules.test.cjs"
+    "test": "node --test --test-concurrency=1 connection.test.cjs fixtures.test.cjs firestore.rules.test.cjs caregiver-profile.rules.test.cjs voice-notes.rules.test.cjs notifications.rules.test.cjs"
   },
   "keywords": [],
   "author": "",

@@ -2,6 +2,11 @@ const {setGlobalOptions} = require("firebase-functions/v2");
 const {onRequest, onCall, HttpsError} =
   require("firebase-functions/v2/https");
 const {initializeApp, getApp} = require("firebase-admin/app");
+const {onDocumentCreated} =
+  require("firebase-functions/v2/firestore");
+
+const {getMessaging} =
+  require("firebase-admin/messaging");
 const {
   validateVoiceNoteAudio,
   getVoiceNoteBucket,
@@ -3458,3 +3463,384 @@ exports.removeVoiceNote = onCall(async (request) => {
     cleanupComplete: cleanupComplete,
   };
 });
+/**
+ * Validates an authenticated push installation request.
+ * @param {Object} request Firebase callable request.
+ * @return {Object} Validated user ID and FID.
+ */
+function validatePushInstallationRequest(request) {
+  requireAccountEnvironment();
+
+  if (!request.auth) {
+    throw new HttpsError(
+        "unauthenticated",
+        "Authentication is required.",
+    );
+  }
+
+  const {expectedUid, fid} = request.data || {};
+  const uid = request.auth.uid;
+
+  if (expectedUid !== uid) {
+    throw new HttpsError(
+        "permission-denied",
+        "Authentication session mismatch.",
+    );
+  }
+
+  if (
+    typeof fid !== "string" ||
+    !/^[A-Za-z0-9_-]{22}$/.test(fid)
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Invalid installation identifier.",
+    );
+  }
+
+  return {uid, fid};
+}
+
+
+exports.registerPushInstallation = onCall(async (request) => {
+  const {uid, fid} = validatePushInstallationRequest(request);
+
+  const db = getFirestore();
+
+  const installationId = crypto
+      .createHash("sha256")
+      .update(fid)
+      .digest("hex");
+
+  const installationRef = db
+      .collection("pushInstallations")
+      .doc(installationId);
+
+  return db.runTransaction(async (transaction) => {
+    const {userData, membershipData} =
+      await requireOwnCaregiverProfile(transaction, uid);
+
+    if (
+      userData.role === "family" &&
+      (
+        !membershipData.permissions ||
+        membershipData.permissions.viewAlerts !== true
+      )
+    ) {
+      throw new HttpsError(
+          "permission-denied",
+          "Notification access denied.",
+      );
+    }
+
+    const existing = await transaction.get(installationRef);
+
+    if (existing.exists) {
+      const previous = existing.data();
+
+      const expired =
+        previous.expiresAt instanceof Timestamp &&
+        previous.expiresAt.toMillis() <= Date.now();
+
+      if (previous.userId !== uid && !expired) {
+        throw new HttpsError(
+            "already-exists",
+            "Installation belongs to another account.",
+        );
+      }
+    }
+
+    const timestamp = FieldValue.serverTimestamp();
+
+    const expiresAt = Timestamp.fromMillis(
+        Date.now() + 30 * 24 * 60 * 60 * 1000,
+    );
+
+    transaction.set(installationRef, {
+      fid,
+      userId: uid,
+      patientId: userData.patientId,
+      platform: "android",
+      isActive: true,
+      updatedAt: timestamp,
+      expiresAt,
+    });
+
+    return {
+      success: true,
+    };
+  });
+});
+
+
+exports.unregisterPushInstallation = onCall(async (request) => {
+  const {uid, fid} = validatePushInstallationRequest(request);
+
+  const db = getFirestore();
+
+  const installationId = crypto
+      .createHash("sha256")
+      .update(fid)
+      .digest("hex");
+
+  const installationRef = db
+      .collection("pushInstallations")
+      .doc(installationId);
+
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(installationRef);
+
+    if (!snapshot.exists) {
+      return {
+        success: true,
+      };
+    }
+
+    if (snapshot.data().userId !== uid) {
+      throw new HttpsError(
+          "permission-denied",
+          "Installation access denied.",
+      );
+    }
+
+    transaction.delete(installationRef);
+
+    return {
+      success: true,
+    };
+  });
+});
+exports.deliverPushNotification = onDocumentCreated(
+    "notifications/{notificationId}",
+    async (event) => {
+      // Never send real FCM messages from local emulators.
+      if (
+        process.env.FUNCTIONS_EMULATOR === "true" ||
+        process.env.FIRESTORE_EMULATOR_HOST
+      ) {
+        return;
+      }
+
+      requireAccountEnvironment();
+
+      const projectId = getApp().options.projectId ||
+        process.env.GCLOUD_PROJECT;
+
+      if (projectId !== "memoreye-a2047") {
+        return;
+      }
+
+      if (!event.data) return;
+
+      const db = getFirestore();
+
+      const notificationRef = event.data.ref;
+      const notificationId = event.params.notificationId;
+
+      const notification = event.data.data();
+
+      const uid = notification.recipientUserId;
+      const patientId = notification.patientId;
+
+      if (
+        typeof uid !== "string" ||
+        !uid ||
+        uid.includes("/") ||
+        typeof patientId !== "string" ||
+        !patientId ||
+        patientId.includes("/")
+      ) {
+        return;
+      }
+
+      // Claim the delivery to prevent duplicate trigger processing.
+      const claimed = await db.runTransaction(
+          async (transaction) => {
+            const snapshot =
+              await transaction.get(notificationRef);
+
+            if (!snapshot.exists) return false;
+
+            const current = snapshot.data();
+
+            if (
+              current.pushStatus ||
+              current.isRead === true ||
+              current.recipientUserId !== uid ||
+              current.patientId !== patientId
+            ) {
+              return false;
+            }
+
+            transaction.update(notificationRef, {
+              pushStatus: "processing",
+              pushAttemptedAt: FieldValue.serverTimestamp(),
+            });
+
+            return true;
+          },
+      );
+
+      if (!claimed) return;
+
+      let sentCount = 0;
+      let failedCount = 0;
+
+      try {
+        const installations = await db
+            .collection("pushInstallations")
+            .where("userId", "==", uid)
+            .get();
+
+        for (const installation of installations.docs) {
+          const candidate = installation.data();
+
+          if (
+            candidate.patientId !== patientId ||
+            candidate.isActive !== true
+          ) {
+            continue;
+          }
+
+          // Recheck access and installation before each send.
+          let fid;
+
+          try {
+            fid = await db.runTransaction(async (transaction) => {
+              const {userData, membershipData} =
+                await requireOwnCaregiverProfile(transaction, uid);
+
+              if (userData.patientId !== patientId) {
+                return null;
+              }
+
+              if (
+                userData.role === "family" &&
+                (
+                  !membershipData.permissions ||
+                  membershipData.permissions.viewAlerts !== true
+                )
+              ) {
+                return null;
+              }
+
+              const latest =
+                await transaction.get(installation.ref);
+
+              const latestNotification =
+                await transaction.get(notificationRef);
+
+              if (!latest.exists || !latestNotification.exists) {
+                return null;
+              }
+
+              const data = latest.data();
+              const current = latestNotification.data();
+
+              if (
+                current.isRead === true ||
+                current.recipientUserId !== uid ||
+                current.patientId !== patientId ||
+                data.userId !== uid ||
+                data.patientId !== patientId ||
+                data.isActive !== true ||
+                data.platform !== "android" ||
+                !(data.expiresAt instanceof Timestamp) ||
+                data.expiresAt.toMillis() <= Date.now() ||
+                typeof data.fid !== "string" ||
+                !/^[A-Za-z0-9_-]{22}$/.test(data.fid)
+              ) {
+                return null;
+              }
+
+              return data.fid;
+            });
+          } catch (error) {
+            if (
+              error.code === "permission-denied" ||
+              error.code === "failed-precondition"
+            ) {
+              continue;
+            }
+
+            throw error;
+          }
+
+          if (!fid) continue;
+
+          try {
+            await getMessaging().send({
+              fid,
+              notification: {
+                title: "MemorEye",
+                body: "You have a new patient update.",
+              },
+              android: {
+                priority: "high",
+                ttl: 60000,
+                notification: {
+                  tag: notificationId,
+                },
+              },
+            });
+
+            sentCount++;
+          } catch (error) {
+            failedCount++;
+
+            console.error(
+                "FCM delivery failed:",
+                error.code || "unknown-error",
+            );
+
+            if (error.code ===
+                "messaging/registration-token-not-registered") {
+              await db.runTransaction(async (transaction) => {
+                const snapshot =
+                  await transaction.get(installation.ref);
+
+                if (!snapshot.exists) return;
+
+                const current = snapshot.data();
+
+                if (
+                  current.fid === fid &&
+                  current.userId === uid &&
+                  current.patientId === patientId
+                ) {
+                  transaction.delete(installation.ref);
+                }
+              });
+            }
+          }
+        }
+
+        let pushStatus = "skipped";
+
+        if (sentCount > 0) {
+          pushStatus = failedCount > 0 ? "partial" : "sent";
+        } else if (failedCount > 0) {
+          pushStatus = "failed";
+        }
+
+        await notificationRef.update({
+          pushStatus,
+          pushSentCount: sentCount,
+          pushFailedCount: failedCount,
+          pushFinishedAt: FieldValue.serverTimestamp(),
+        });
+      } catch (error) {
+        console.error(
+            "Push notification processing failed:",
+            error.code || "unknown-error",
+        );
+
+        await notificationRef.update({
+          pushStatus: "failed",
+          pushSentCount: sentCount,
+          pushFailedCount: failedCount,
+          pushFinishedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    },
+);

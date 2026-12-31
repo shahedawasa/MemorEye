@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'caregiver_session.dart';
+import 'push_notification_service.dart';
 
 enum SessionDestination { welcome, patientOnboarding, home }
 
@@ -25,7 +26,10 @@ class SessionService {
   }
 
   static Future<void> logout() async {
+    await PushNotificationService.stop();
+
     clearSession();
+
     await _auth.signOut();
   }
 

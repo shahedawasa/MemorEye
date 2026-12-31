@@ -311,7 +311,7 @@ allow update: if isPrimaryCaregiver(patientId)
     );
 
   allow create, update, delete: if false;
-}
+  }
     }
 
     // =========================================
@@ -333,30 +333,38 @@ allow update: if isPrimaryCaregiver(patientId)
     // =========================================
     // 6. NOTIFICATIONS
     // =========================================
-
+// Push installations are managed by Cloud Functions only.
+match /pushInstallations/{installationId} {
+  allow read, write: if false;
+}
     match /notifications/{notificationId} {
 
+  function canAccessNotification() {
+    return signedIn()
+      && resource.data.recipientUserId == request.auth.uid
+      && resource.data.patientId is string
+      && canViewAlerts(resource.data.patientId);
+  }
 
-      function canAccessNotification() {
-        return currentUserExists()
-          && get(
-            /databases/$(database)/documents/users/$(request.auth.uid)
-          ).data.get("isActive", false) == true
-          && resource.data.get("recipientUserId", "") == request.auth.uid;
-      }
+  // Read only notifications belonging to the current
+  // user with active patient access.
+  allow read: if canAccessNotification();
 
-      allow read: if canAccessNotification();
+  // Only mark an unread notification as read.
+  allow update: if canAccessNotification()
+    && resource.data.isRead == false
+    && request.resource.data.diff(resource.data)
+      .affectedKeys()
+      .hasOnly([
+        "isRead",
+        "readAt"
+      ])
+    && request.resource.data.isRead == true
+    && request.resource.data.readAt == request.time;
 
-      allow update: if canAccessNotification()
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            "isRead",
-            "readAt"
-          ]);
-
-      allow create, delete: if false;
-    }
+  // Notifications are created by the backend only.
+  allow create, delete: if false;
+}
     // =========================================
 // FAMILY INVITATIONS
 // =========================================
